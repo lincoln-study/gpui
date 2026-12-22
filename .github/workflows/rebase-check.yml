@@ -1,0 +1,61 @@
+name: Rebase check
+on:
+  push:
+    branches: [rebase-check]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  display:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [x11, wayland]
+    name: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix-ctrl-dead-keys-rebased
+          path: src
+      - name: Packages
+        run: |
+          if [[ "${{ matrix.backend }}" == x11 ]]; then
+            extra="xvfb xauth openbox xdotool xclip x11-xkb-utils x11-utils"
+          else
+            extra="sway wtype wl-clipboard"
+          fi
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends build-essential libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config $extra
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/target
+          key: fix-${{ matrix.backend }}-${{ github.sha }}
+          restore-keys: fix-${{ matrix.backend }}-
+      - name: Build
+        working-directory: src
+        run: cargo test --locked -p gpui_platform_linux --no-default-features --features ${{ matrix.backend }} --lib --no-run
+      - name: Unit tests
+        working-directory: src
+        run: cargo test --locked -p gpui_platform_linux --no-default-features --features ${{ matrix.backend }} --lib
+      - name: Display tests
+        working-directory: src
+        run: bash .github/scripts/linux-window-tests.sh ${{ matrix.backend }}
+      - name: Lint and format of our files
+        if: matrix.backend == 'wayland'
+        working-directory: src
+        run: |
+          git fetch -q --depth 60 https://github.com/TelegramMessenger/gpui.git telegram
+          cargo fmt --all -- --check | sed "s#$PWD/##" > /tmp/fmt.txt || true
+          for file in crates/gpui_platform_linux/src/linux/{platform/display_tests,platform/display_tests/compose,wayland/client,x11/client}.rs; do
+            ! grep "^Diff in $file:" /tmp/fmt.txt
+          done
+          node script/release-notes check
+          cargo clippy --locked -p gpui_platform_linux --all-targets --all-features -- --deny warnings
