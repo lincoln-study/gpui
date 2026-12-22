@@ -1,7 +1,6 @@
 {
   "systems": [
-    "arm",
-    "x64"
+    "arm"
   ],
   "libs": {
     "base": "5b6c9ef1adc82e016c47acb8d2a0cc9db48e69a0",
@@ -35,7 +34,7 @@
         "x11",
         "wayland"
       ],
-      "split": 5
+      "split": 6
     },
     {
       "name": "more2",
@@ -50,22 +49,6 @@
         "wayland"
       ],
       "split": 1
-    },
-    {
-      "name": "window",
-      "script": "window",
-      "args": [
-        "base,final"
-      ],
-      "scenes": "",
-      "displays": [
-        "x11",
-        "wayland"
-      ],
-      "split": 1,
-      "systems": [
-        "arm"
-      ]
     }
   ]
 }
