@@ -10,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, Damage, DamageRegion, DevicePixels, FrameDamage, FrameTarget, GpuSpecs,
+    MAX_DAMAGE_REGIONS, MonochromeSprite, PaintSurface, PaintedPath, PathCurve, PathPaint,
+    PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow, Size,
+    SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -67,7 +68,6 @@ use windows::{
 };
 
 use crate::FontRenderingParams;
-use crate::damage::{Damage, FrameDamage, FrameTarget, MAX_REGIONS, Region};
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
@@ -248,14 +248,12 @@ fn supports_depth_clear_view(device: &ID3D11Device) -> bool {
     result.is_ok() && options.ClearViewAlsoSupportsDepthOnlyFormats.as_bool()
 }
 
-impl From<Region> for RECT {
-    fn from(region: Region) -> Self {
-        Self {
-            left: region.left,
-            top: region.top,
-            right: region.right,
-            bottom: region.bottom,
-        }
+fn rect(region: DamageRegion) -> RECT {
+    RECT {
+        left: region.left,
+        top: region.top,
+        right: region.right,
+        bottom: region.bottom,
     }
 }
 
@@ -398,7 +396,7 @@ impl D3D11Renderer {
         // Clearing part of a target takes Direct3D 11.1.
         let partial = devices.device_context1.as_ref().zip(damage);
         let scissor = match partial {
-            Some((_, damage)) => damage.bounds.into(),
+            Some((_, damage)) => rect(damage.bounds),
             None => RECT {
                 left: 0,
                 top: 0,
@@ -452,10 +450,10 @@ impl D3D11Renderer {
                 } else {
                     device_context.ClearDepthStencilView(depth_view, D3D11_CLEAR_DEPTH.0, depth, 0);
                 }
-                let mut rects = [RECT::default(); MAX_REGIONS];
+                let mut rects = [RECT::default(); MAX_DAMAGE_REGIONS];
                 let rects = if let Some(regions) = regions {
-                    for (rect, region) in rects.iter_mut().zip(regions) {
-                        *rect = (*region).into();
+                    for (cleared, region) in rects.iter_mut().zip(regions) {
+                        *cleared = rect(*region);
                     }
                     let rects = &rects[..regions.len()];
                     context.ClearView(depth_view, &[0.0; 4], Some(rects));

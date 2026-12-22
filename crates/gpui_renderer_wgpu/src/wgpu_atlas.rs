@@ -1,8 +1,9 @@
 use anyhow::{Context as _, Result};
 use etagere::{AtlasAllocator, size2};
 use gpui::{
-    AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
-    AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
+    AtlasBackend, AtlasChanges, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId,
+    AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point,
+    Size,
 };
 #[cfg(not(target_family = "wasm"))]
 use parking_lot::Mutex;
@@ -104,8 +105,8 @@ struct WgpuAtlasTextures {
     peak_bytes: usize,
     next_texture_generation: u64,
     dropped_textures: bool,
-    /// Whether tiles were written or cleared since the last frame.
-    tiles_changed: bool,
+    /// What was written or cleared since the last frame.
+    changes: AtlasChanges,
     dropped_texture_count: u64,
     #[cfg(not(target_family = "wasm"))]
     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
@@ -141,7 +142,7 @@ impl WgpuAtlas {
             peak_bytes: 0,
             next_texture_generation: 0,
             dropped_textures: false,
-            tiles_changed: false,
+            changes: AtlasChanges::default(),
             dropped_texture_count: 0,
             #[cfg(not(target_family = "wasm"))]
             reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
@@ -166,14 +167,20 @@ impl WgpuAtlas {
         let textures = &mut self.state.borrow_mut().backend;
         textures.flush_image_strip();
         textures.reset_queued_bytes();
-        textures.tiles_changed = false;
+        textures.changes = AtlasChanges::default();
+    }
+
+    /// Returns what changed since the last frame. Call before [`Self::before_frame`], which
+    /// forgets it.
+    pub(crate) fn take_changes(&self) -> AtlasChanges {
+        std::mem::take(&mut self.state.borrow_mut().backend.changes)
     }
 
     /// Whether the next frame is needed even if its scene is the same: a tile was written, or
     /// dropped textures wait to be released.
     pub fn changed_since_frame(&self) -> bool {
         let textures = &self.state.borrow().backend;
-        textures.tiles_changed || textures.dropped_textures
+        !textures.changes.is_empty() || textures.dropped_textures
     }
 
     pub fn take_dropped_textures(&self) -> bool {
@@ -315,7 +322,7 @@ impl WgpuAtlas {
     pub fn clear(&self) {
         self.state.borrow_mut().clear(|textures| {
             textures.dropped_textures |= textures.storage.has_live_textures();
-            textures.tiles_changed = true;
+            textures.changes = AtlasChanges::Everything;
             textures.storage = WgpuAtlasStorage::default();
             textures.reset_queued_bytes();
             textures.live_packed_bytes = 0;
@@ -340,7 +347,7 @@ impl WgpuAtlas {
             textures.live_image_bytes = 0;
             textures.live_textures = 0;
             textures.dropped_textures = false;
-            textures.tiles_changed = true;
+            textures.changes = AtlasChanges::Everything;
             #[cfg(not(target_family = "wasm"))]
             {
                 textures.reclaim_poll.lock().stopped = true;
@@ -474,6 +481,7 @@ impl AtlasBackend for WgpuAtlasTextures {
                 }
                 self.live_textures = self.live_textures.saturating_sub(1);
                 self.dropped_textures = true;
+                self.changes.add_texture(id);
                 self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
                 self.storage[id.kind]
                     .free_list
@@ -696,7 +704,7 @@ impl WgpuAtlasTextures {
             self.flush_image_strip();
             self.write_texture(id, bounds, bytes);
         }
-        self.tiles_changed = true;
+        self.changes.add(id, bounds);
         self.pending_upload_bytes = self.pending_upload_bytes.saturating_add(bytes.len());
         self.submit_past_limit();
     }

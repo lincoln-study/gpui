@@ -3,24 +3,93 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use gpui::{
-    AtlasTile, Bounds, ContentMask, MonochromeSprite, PolychromeSprite, PrimitiveBatch, Quad,
-    ScaledPixels, Scene, Shadow, SubpixelSprite, TransformationMatrix, Underline,
-};
-use rustc_hash::FxHasher;
+use gpui_util::collections::FxHasher;
 
-use crate::directx_atlas::AtlasChanges;
+use super::{
+    MonochromeSprite, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow, SubpixelSprite,
+    Underline,
+};
+use crate::{
+    AtlasTextureId, AtlasTile, Bounds, ContentMask, DevicePixels, Point, ScaledPixels, Size,
+    TransformationMatrix,
+};
+
+/// How many replaced tiles are worth telling apart from an atlas that changed everywhere.
+const MAX_TRACKED_CHANGES: usize = 64;
+
+/// The parts of an atlas whose pixels may differ from the last drawn frame.
+#[derive(Debug)]
+pub enum AtlasChanges {
+    /// Only these parts of these textures.
+    Tiles(Vec<(AtlasTextureId, Bounds<DevicePixels>)>),
+    /// Any part of any texture.
+    Everything,
+}
+
+impl Default for AtlasChanges {
+    fn default() -> Self {
+        Self::Tiles(Vec::new())
+    }
+}
+
+impl AtlasChanges {
+    /// Whether every pixel is as it was.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Tiles(tiles) => tiles.is_empty(),
+            Self::Everything => false,
+        }
+    }
+
+    /// Adds a part of a texture.
+    pub fn add(&mut self, texture: AtlasTextureId, bounds: Bounds<DevicePixels>) {
+        match self {
+            Self::Tiles(tiles) if tiles.len() < MAX_TRACKED_CHANGES => {
+                tiles.push((texture, bounds))
+            }
+            Self::Tiles(_) | Self::Everything => *self = Self::Everything,
+        }
+    }
+
+    /// Adds a whole texture.
+    pub fn add_texture(&mut self, texture: AtlasTextureId) {
+        let whole = Size {
+            width: DevicePixels(i32::MAX),
+            height: DevicePixels(i32::MAX),
+        };
+        self.add(
+            texture,
+            Bounds {
+                origin: Point::default(),
+                size: whole,
+            },
+        );
+    }
+
+    fn touches(&self, tile: &AtlasTile) -> bool {
+        match self {
+            Self::Tiles(tiles) => tiles.iter().any(|(texture, bounds)| {
+                *texture == tile.texture_id && bounds.intersects(&tile.bounds)
+            }),
+            Self::Everything => true,
+        }
+    }
+}
 
 /// A rectangle of the render target, in whole device pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Region {
-    pub(crate) left: i32,
-    pub(crate) top: i32,
-    pub(crate) right: i32,
-    pub(crate) bottom: i32,
+pub struct DamageRegion {
+    /// The first column.
+    pub left: i32,
+    /// The first row.
+    pub top: i32,
+    /// The column after the last one.
+    pub right: i32,
+    /// The row after the last one.
+    pub bottom: i32,
 }
 
-impl Region {
+impl DamageRegion {
     /// The pixels a primitive can touch, with a pixel to spare for antialiased edges.
     fn painted(bounds: &Bounds<ScaledPixels>, mask: &ContentMask<ScaledPixels>) -> Self {
         let bounds = bounds.intersect(&mask.bounds);
@@ -35,10 +104,12 @@ impl Region {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether the region holds no pixels.
+    pub fn is_empty(&self) -> bool {
         self.left >= self.right || self.top >= self.bottom
     }
 
+    /// The smallest region that covers both.
     fn union(self, other: Self) -> Self {
         if self.is_empty() {
             return other;
@@ -63,25 +134,28 @@ impl Region {
         }
     }
 
-    // Only used on nonempty regions clipped to the target.
-    pub(crate) fn area(self) -> i64 {
+    /// The number of pixels. Only used on nonempty regions clipped to the target.
+    pub fn area(self) -> i64 {
         i64::from(self.right - self.left) * i64::from(self.bottom - self.top)
     }
 }
 
-/// Limit both the search per changed primitive and the number of rectangles cleared.
-pub(crate) const MAX_REGIONS: usize = 8;
+/// The most regions a [`Damage`] tells apart. It limits both the search per changed primitive
+/// and the number of rectangles a renderer clears.
+pub const MAX_DAMAGE_REGIONS: usize = 8;
 
+/// The parts of a frame that have to be drawn again.
 #[derive(Clone, Default)]
-pub(crate) struct Damage {
-    pub(crate) bounds: Region,
-    regions: [Region; MAX_REGIONS],
+pub struct Damage {
+    /// The smallest region that covers all of them.
+    pub bounds: DamageRegion,
+    regions: [DamageRegion; MAX_DAMAGE_REGIONS],
     /// Zero means to use `bounds` alone, including after running out of slots.
     count: usize,
 }
 
 impl Damage {
-    fn add(&mut self, region: Region) {
+    fn add(&mut self, region: DamageRegion) {
         if region.is_empty() {
             return;
         }
@@ -105,7 +179,7 @@ impl Damage {
         }
     }
 
-    fn regions(&self) -> &[Region] {
+    fn regions(&self) -> &[DamageRegion] {
         if self.count == 0 {
             std::slice::from_ref(&self.bounds)
         } else {
@@ -113,8 +187,8 @@ impl Damage {
         }
     }
 
-    /// Only pay for the extra depth clear if it can save at least half the pixels.
-    pub(crate) fn sparse_regions(&self) -> Option<&[Region]> {
+    /// The separate regions, if leaving out the gaps between them saves at least half the pixels.
+    pub fn sparse_regions(&self) -> Option<&[DamageRegion]> {
         let regions = self.regions();
         (regions.len() > 1
             && regions.iter().map(|r| r.area()).sum::<i64>() <= self.bounds.area() / 2)
@@ -124,22 +198,28 @@ impl Damage {
 
 /// What every pixel of a frame depends on besides its scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct FrameTarget {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) clear_color: [f32; 4],
+pub struct FrameTarget {
+    /// The width in device pixels.
+    pub width: u32,
+    /// The height in device pixels.
+    pub height: u32,
+    /// The color under everything in the scene.
+    pub clear_color: [f32; 4],
 }
 
 /// A primitive as it was painted, identified by everything but its draw order.
 #[derive(Clone, Copy, Debug)]
 struct Painted {
     key: u64,
-    region: Region,
+    region: DamageRegion,
 }
 
 /// Finds the part of the render target that differs from what it already holds.
+///
+/// Custom passes, surfaces, native views and composite groups are left out. A renderer that
+/// draws them has to redraw everything in frames that hold them.
 #[derive(Default)]
-pub(crate) struct FrameDamage {
+pub struct FrameDamage {
     target: Option<FrameTarget>,
     painted: Vec<Painted>,
     /// What changed in each of the latest frames, one per buffer of the swap chain.
@@ -149,20 +229,20 @@ pub(crate) struct FrameDamage {
 
 impl FrameDamage {
     /// Makes the next frames redraw everything, because the buffers' contents are unknown.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.target = None;
     }
 
     /// Records `scene` as the next frame and returns the regions to redraw in a buffer
     /// that was last drawn `buffer_count` frames ago.
-    pub(crate) fn advance(
+    pub fn advance(
         &mut self,
         scene: &Scene,
         atlas: &AtlasChanges,
         target: FrameTarget,
         buffer_count: usize,
     ) -> Damage {
-        let whole = Region {
+        let whole = DamageRegion {
             left: 0,
             top: 0,
             right: target.width as i32,
@@ -183,7 +263,7 @@ impl FrameDamage {
             let mut changed = Damage::default();
             match atlas {
                 AtlasChanges::Tiles(_) => {
-                    let mut add = |region: Region| changed.add(region.intersect(whole));
+                    let mut add = |region: DamageRegion| changed.add(region.intersect(whole));
                     changed_primitives(&self.painted, &painted, &mut add);
                     repainted_tiles(scene, atlas, add);
                 }
@@ -219,13 +299,13 @@ fn painted_in_order(scene: &Scene) -> Vec<Painted> {
                             ..*shadow
                         },
                     ),
-                    region: Region::painted(&shadow.bounds, &shadow.content_mask),
+                    region: DamageRegion::painted(&shadow.bounds, &shadow.content_mask),
                 }))
             }
             PrimitiveBatch::Quads(range) => {
                 painted.extend(scene.quads[range].iter().map(|quad| Painted {
                     key: key(1, &Quad { order: 0, ..*quad }),
-                    region: Region::painted(&quad.bounds, &quad.content_mask),
+                    region: DamageRegion::painted(&quad.bounds, &quad.content_mask),
                 }))
             }
             PrimitiveBatch::Paths(range) => painted.extend(scene.paths[range].iter().map(|path| {
@@ -235,7 +315,7 @@ fn painted_in_order(scene: &Scene) -> Vec<Painted> {
                 path.append_to(&mut paints, &mut curves, &mut tiles);
                 Painted {
                     key: key(key(key(2, &paints), &curves), &tiles),
-                    region: Region::painted(&path.bounds(), path.content_mask()),
+                    region: DamageRegion::painted(&path.bounds(), path.content_mask()),
                 }
             })),
             PrimitiveBatch::Underlines(range) => {
@@ -247,7 +327,7 @@ fn painted_in_order(scene: &Scene) -> Vec<Painted> {
                             ..*underline
                         },
                     ),
-                    region: Region::painted(&underline.bounds, &underline.content_mask),
+                    region: DamageRegion::painted(&underline.bounds, &underline.content_mask),
                 }))
             }
             PrimitiveBatch::MonochromeSprites { range, .. } => painted.extend(
@@ -295,10 +375,9 @@ fn painted_in_order(scene: &Scene) -> Vec<Painted> {
                                 ..*sprite
                             },
                         ),
-                        region: Region::painted(&sprite.bounds, &sprite.content_mask),
+                        region: DamageRegion::painted(&sprite.bounds, &sprite.content_mask),
                     }),
             ),
-            // The D3D11 renderer draws none of these.
             PrimitiveBatch::Customs(_)
             | PrimitiveBatch::Surfaces(_)
             | PrimitiveBatch::NativeViews(_) => {}
@@ -307,17 +386,12 @@ fn painted_in_order(scene: &Scene) -> Vec<Painted> {
     painted
 }
 
-/// A transformed sprite can land anywhere in its mask.
 fn sprite_region(
     bounds: &Bounds<ScaledPixels>,
     mask: &ContentMask<ScaledPixels>,
     transformation: &TransformationMatrix,
-) -> Region {
-    if transformation.is_unit() {
-        Region::painted(bounds, mask)
-    } else {
-        Region::painted(&mask.bounds, mask)
-    }
+) -> DamageRegion {
+    DamageRegion::painted(&transformation.transform_bounds(*bounds), mask)
 }
 
 fn key(seed: u64, primitive: &impl Hash) -> u64 {
@@ -330,7 +404,7 @@ fn key(seed: u64, primitive: &impl Hash) -> u64 {
 /// Covers every primitive that was added, removed or moved in the drawing order.
 ///
 /// Outside these regions, both frames paint the same primitives in the same order.
-fn changed_primitives(before: &[Painted], after: &[Painted], mut add: impl FnMut(Region)) {
+fn changed_primitives(before: &[Painted], after: &[Painted], mut add: impl FnMut(DamageRegion)) {
     let same = |(before, after): &(&Painted, &Painted)| before.key == after.key;
     let prefix = before.iter().zip(after).take_while(same).count();
     let (before, after) = (&before[prefix..], &after[prefix..]);
@@ -415,8 +489,8 @@ fn longest_increasing(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
 }
 
 /// Covers the sprites whose pixels in the atlas were replaced since the last frame.
-fn repainted_tiles(scene: &Scene, atlas: &AtlasChanges, mut damage: impl FnMut(Region)) {
-    let mut add = |tile: &AtlasTile, painted: Region| {
+fn repainted_tiles(scene: &Scene, atlas: &AtlasChanges, mut damage: impl FnMut(DamageRegion)) {
+    let mut add = |tile: &AtlasTile, painted: DamageRegion| {
         if atlas.touches(tile) {
             damage(painted);
         }
@@ -439,7 +513,7 @@ fn repainted_tiles(scene: &Scene, atlas: &AtlasChanges, mut damage: impl FnMut(R
     for sprite in &scene.polychrome_sprites {
         add(
             &sprite.tile,
-            Region::painted(&sprite.bounds, &sprite.content_mask),
+            DamageRegion::painted(&sprite.bounds, &sprite.content_mask),
         );
     }
 }
@@ -447,6 +521,10 @@ fn repainted_tiles(scene: &Scene, atlas: &AtlasChanges, mut damage: impl FnMut(R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        AtlasTextureKind, PaintedPath, PathBuilder, Primitive, SpriteAnimationId, TileId, black,
+        px,
+    };
 
     const TARGET: FrameTarget = FrameTarget {
         width: 100,
@@ -456,8 +534,8 @@ mod tests {
 
     fn quad(x: f32, y: f32) -> Quad {
         let bounds = Bounds {
-            origin: gpui::point(x.into(), y.into()),
-            size: gpui::size(10.0.into(), 10.0.into()),
+            origin: crate::point(x.into(), y.into()),
+            size: crate::size(10.0.into(), 10.0.into()),
         };
         Quad {
             bounds,
@@ -466,8 +544,8 @@ mod tests {
         }
     }
 
-    fn region(left: i32, top: i32, right: i32, bottom: i32) -> Region {
-        Region {
+    fn region(left: i32, top: i32, right: i32, bottom: i32) -> DamageRegion {
+        DamageRegion {
             left,
             top,
             right,
@@ -480,7 +558,7 @@ mod tests {
         quads: &[Quad],
         target: FrameTarget,
         buffer_count: usize,
-    ) -> Region {
+    ) -> DamageRegion {
         redraw(damage, quads, target, buffer_count).bounds
     }
 
@@ -496,6 +574,188 @@ mod tests {
         }
         scene.finish();
         damage.advance(&scene, &AtlasChanges::default(), target, buffer_count)
+    }
+
+    fn whole_target<T: Clone + std::fmt::Debug + Default + PartialEq>(
+        length: impl Fn(f32) -> T,
+    ) -> ContentMask<T> {
+        ContentMask {
+            bounds: Bounds {
+                origin: crate::point(length(0.0), length(0.0)),
+                size: crate::size(length(100.0), length(100.0)),
+            },
+        }
+    }
+
+    fn tile(kind: AtlasTextureKind) -> AtlasTile {
+        AtlasTile {
+            texture_id: AtlasTextureId { index: 0, kind },
+            tile_id: TileId(1),
+            padding: 0,
+            bounds: Bounds {
+                origin: crate::point(DevicePixels(16), DevicePixels(0)),
+                size: crate::size(DevicePixels(10), DevicePixels(10)),
+            },
+        }
+    }
+
+    /// Sprites of 10x10 pixels, moved to the right by their transformation if they have one.
+    fn sprites(x: f32, moved: f32) -> Vec<Primitive> {
+        let Quad { bounds, .. } = quad(x, 10.0);
+        let content_mask = whole_target(ScaledPixels::from);
+        let transformation =
+            TransformationMatrix::unit().translate(crate::point(moved.into(), 0.0.into()));
+        vec![
+            MonochromeSprite {
+                order: 0,
+                animation: SpriteAnimationId::NONE,
+                tile: tile(AtlasTextureKind::Monochrome),
+                bounds,
+                content_mask,
+                color: black(),
+                transformation,
+            }
+            .into(),
+            SubpixelSprite {
+                order: 0,
+                pad: 0,
+                tile: tile(AtlasTextureKind::Subpixel),
+                bounds,
+                content_mask,
+                color: black(),
+                transformation,
+            }
+            .into(),
+            PolychromeSprite {
+                order: 0,
+                corner_curve: Default::default(),
+                pad: 0,
+                tile: tile(AtlasTextureKind::Polychrome),
+                grayscale: false.into(),
+                opacity: 1.0,
+                bounds: Bounds {
+                    origin: crate::point((x + moved).into(), 10.0.into()),
+                    ..bounds
+                },
+                content_mask,
+                corner_radii: Default::default(),
+            }
+            .into(),
+        ]
+    }
+
+    /// A shadow, an underline and a path of 10x10 pixels.
+    fn shapes(x: f32) -> Vec<Primitive> {
+        let Quad { bounds, .. } = quad(x, 10.0);
+        let content_mask = whole_target(ScaledPixels::from);
+        let mut path = PathBuilder::fill();
+        path.move_to(crate::point(px(x), px(10.0)));
+        path.line_to(crate::point(px(x + 10.0), px(10.0)));
+        path.line_to(crate::point(px(x), px(20.0)));
+        path.close();
+        vec![
+            Shadow {
+                order: 0,
+                blur_radius: 0.0.into(),
+                bounds,
+                corner_radii: Default::default(),
+                content_mask,
+                color: black(),
+                shape_bounds: bounds,
+                shape_corner_radii: Default::default(),
+                inset: false.into(),
+                corner_curve: Default::default(),
+                pad: 0,
+            }
+            .into(),
+            Underline {
+                order: 0,
+                wave_thickness: 1.0.into(),
+                bounds,
+                content_mask,
+                color: black(),
+                thickness: 1.0.into(),
+                wavy: false.into(),
+            }
+            .into(),
+            PaintedPath::new(
+                path.build().expect("a triangle is a path"),
+                1.0,
+                whole_target(px),
+                black().into(),
+            )
+            .into(),
+        ]
+    }
+
+    fn scene_of(primitive: Primitive) -> Scene {
+        let mut scene = Scene::default();
+        scene.insert_primitive(primitive);
+        scene.finish();
+        scene
+    }
+
+    #[test]
+    fn damage_covers_every_kind_of_primitive() {
+        let kinds = |x| shapes(x).into_iter().chain(sprites(x, 0.0));
+        for (kind, (before, after)) in kinds(10.0).zip(kinds(30.0)).enumerate() {
+            let mut damage = FrameDamage::default();
+            let mut advance =
+                |scene: &Scene| damage.advance(scene, &AtlasChanges::default(), TARGET, 1);
+            let after = scene_of(after);
+            advance(&scene_of(before));
+            let changed = advance(&after);
+            assert_eq!(
+                changed.union(region(10, 10, 40, 20)),
+                changed,
+                "kind {kind} was drawn outside of the damage"
+            );
+            assert!(changed.right < 60, "kind {kind} damages {changed:?}");
+            assert!(advance(&after).is_empty(), "kind {kind} didn't change");
+        }
+    }
+
+    #[test]
+    fn a_moved_sprite_is_damaged_only_where_it_lands() {
+        for (kind, sprite) in sprites(10.0, 20.0).into_iter().enumerate() {
+            let mut damage = FrameDamage::default();
+            let mut advance =
+                |scene: &Scene| damage.advance(scene, &AtlasChanges::default(), TARGET, 1);
+            let mut empty = Scene::default();
+            empty.finish();
+            advance(&empty);
+            assert_eq!(
+                advance(&scene_of(sprite)),
+                region(29, 9, 41, 21),
+                "sprite {kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn sprites_are_damaged_when_their_tile_changes() {
+        let kinds = [
+            AtlasTextureKind::Monochrome,
+            AtlasTextureKind::Subpixel,
+            AtlasTextureKind::Polychrome,
+        ];
+        for (sprite, kind) in sprites(10.0, 20.0).into_iter().zip(kinds) {
+            let mut damage = FrameDamage::default();
+            let scene = scene_of(sprite);
+            let mut advance = |tile: Bounds<DevicePixels>| {
+                let mut atlas = AtlasChanges::default();
+                atlas.add(AtlasTextureId { index: 0, kind }, tile);
+                damage.advance(&scene, &atlas, TARGET, 1)
+            };
+            let shown = tile(kind).bounds;
+            let neighbor = Bounds {
+                origin: crate::point(DevicePixels(26), DevicePixels(0)),
+                ..shown
+            };
+            advance(shown);
+            assert_eq!(advance(shown), region(29, 9, 41, 21), "{kind:?}");
+            assert!(advance(neighbor).is_empty(), "{kind:?}");
+        }
     }
 
     #[test]

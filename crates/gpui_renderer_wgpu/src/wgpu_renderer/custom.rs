@@ -89,7 +89,8 @@ impl WgpuHeadlessRenderer {
     #[cfg(test)]
     pub fn depth_texture_bytes(&self) -> u64 {
         self.core.depth_texture.as_ref().map_or(0, |depth| {
-            u64::from(depth.texture.width()) * u64::from(depth.texture.height()) * 4
+            let pixel = depth.texture.format().block_copy_size(None).unwrap_or(4);
+            u64::from(depth.texture.width() * depth.texture.height() * pixel)
         })
     }
 
@@ -117,6 +118,7 @@ impl WgpuRendererCore {
         );
         let device = &self.resources.device;
         let format = self.target_format;
+        let depth_format = self.depth_format;
         let key = (pass.source, pass.vertex, pass.fragment, format);
         let pipeline = self.custom.entry(key).or_insert_with(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -144,7 +146,7 @@ impl WgpuRendererCore {
                 }),
                 primitive: Default::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
+                    format: depth_format,
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::Greater),
                     stencil: Default::default(),

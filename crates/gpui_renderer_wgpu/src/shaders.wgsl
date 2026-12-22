@@ -84,7 +84,7 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
-    pad: u32,
+    has_opaque_pass: u32,
 }
 
 struct GammaParams {
@@ -589,7 +589,7 @@ fn quad_depth(quad_id: u32) -> f32 {
     return saturate(f32(quad_id + 1u) * globals.depth_scale);
 }
 
-// Opaque rectangles are drawn by the opaque pass instead of the quad pass.
+// Opaque rectangles are drawn by the opaque pass, if there is one, instead of the quad pass.
 fn is_opaque_rectangle(quad: Quad) -> bool {
     return quad.background.tag == 0u
         && quad.background.solid.a >= 1.0
@@ -622,7 +622,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     let quad = load_quad(instance_id);
 
     var out = QuadVarying();
-    if (is_opaque_rectangle(quad)) {
+    if (globals.has_opaque_pass != 0u && is_opaque_rectangle(quad)) {
         out.position = CULLED_POSITION;
         return out;
     }
