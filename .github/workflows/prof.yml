@@ -1,0 +1,48 @@
+name: Profile
+on:
+  push:
+    branches: [prof-a]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: profile
+  cancel-in-progress: true
+jobs:
+  profile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        script:
+          - parts.py 3 everything-window media-grid-fling chat-fling-live
+          - parts.py 3 window-resize voice-playback emoji-picker-fling chatlist-live
+          - perf.py final everything-window media-grid-fling chat-fling-live window-resize voice-playback emoji-picker-fling chatlist-live
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Builds of an earlier run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for name in app-arm lib-arm-base lib-arm-final; do gh run download 51186179014 -R "$GITHUB_REPOSITORY" -n $name & done; wait
+          ls -l
+      - name: Packages
+        run: |
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers xvfb xauth ffmpeg fonts-noto-color-emoji linux-tools-common "linux-tools-$(uname -r)" || sudo timeout 600 apt-get install -y --no-install-recommends libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers xvfb xauth ffmpeg fonts-noto-color-emoji
+          mkdir -p unpacked apps out && tar xzf app.tar.gz -C unpacked
+          for library in *.so; do name=${library%.so}; cp -a unpacked/LoomDesktop "apps/$name" && cp "$library" "apps/$name/libloom_gpui.so"; done
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          dpkg -s mesa-vulkan-drivers | grep Version; lscpu | grep -iE "model name|^CPU\(s\)"
+      - name: Run
+        run: xvfb-run -a -s "-screen 0 2560x1600x24" python3 -I lab/${{ matrix.script }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-${{ strategy.job-index }}
+          path: out
+          if-no-files-found: ignore
+          retention-days: 5
