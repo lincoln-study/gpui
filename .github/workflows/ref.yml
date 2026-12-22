@@ -1,0 +1,56 @@
+name: Older
+on:
+  push:
+    branches: [old-b]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  app:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      LOOM: 320879dd05c1d69a15773ea13509ef17344600a0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/cache@v4
+        with:
+          path: app.tar.gz
+          key: older-${{ env.LOOM }}
+          lookup-only: false
+        id: done
+      - if: steps.done.outputs.cache-hit != 'true'
+        run: cd "$RUNNER_TEMP" && bash "$GITHUB_WORKSPACE/lab/app.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: older-arm64
+          path: app.tar.gz
+          retention-days: 7
+  memory:
+    needs: app
+    name: ${{ matrix.display }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        display: [x11, wayland]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: older-arm64
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y --no-install-recommends ffmpeg libegl1 libegl-mesa0 libgl1-mesa-dri libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers sway xauth xvfb
+          mkdir app && tar xzf app.tar.gz -C app && ls app/LoomDesktop | head
+      - env:
+          DISPLAY_KIND: ${{ matrix.display }}
+        run: bash "lab/$DISPLAY_KIND.sh" python3 -I lab/ref.py sticker-grid-fling emoji-search-morph profile-parallax media-grid-zoom gift-grid-live voice-playback chatlist-hover-sweep everything-window
