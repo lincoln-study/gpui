@@ -1,0 +1,72 @@
+name: Bench
+on:
+  push:
+    branches: [bench-b]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  BASE: 4af661eab3d1824b077b5a3d1ce84e391a3d1c05
+  LOOM: 4f58b4b2b42794087955c316a27fb16813971cb4
+jobs:
+  libs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - run: bash lab/libs.sh drivers all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libs-arm64
+          path: libs
+          retention-days: 7
+  measure:
+    needs: libs
+    name: ${{ matrix.what }} ${{ matrix.display }} ${{ matrix.part }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { display: x11, what: targets, part: 0, run: 'targets.py 7 chat-fling-live media-grid-fling search-typing sticker-grid-fling' }
+          - { display: wayland, what: targets, part: 0, run: 'targets.py 7 chat-fling-live media-grid-fling search-typing sticker-grid-fling' }
+          - { display: x11, what: duel, part: 1, run: 'duel-named.py chat-fling-live media-grid-fling' }
+          - { display: x11, what: duel, part: 2, run: 'duel-named.py search-typing sticker-grid-fling' }
+          - { display: wayland, what: duel, part: 1, run: 'duel-named.py chat-fling-live media-grid-fling' }
+          - { display: wayland, what: duel, part: 2, run: 'duel-named.py search-typing sticker-grid-fling' }
+          - { display: x11, what: look, part: 0, run: 'look.py' }
+          - { display: wayland, what: look, part: 0, run: 'look.py' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-arm
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: libs-arm64
+          path: libs
+      - env: { HEAD_LIB: drivers }
+        run: bash lab/setup.sh
+      - env:
+          DISPLAY_KIND: ${{ matrix.display }}
+          RUN: ${{ matrix.run }}
+        run: bash "lab/$DISPLAY_KIND.sh" python3 -I lab/$RUN
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.what }}-${{ matrix.display }}-${{ matrix.part }}
+          path: result
+          retention-days: 14
