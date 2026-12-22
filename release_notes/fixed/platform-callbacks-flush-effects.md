@@ -1,0 +1,1 @@
+gpui: Flush effects after display, keyboard layout, text scale, thermal state, sleep, wake, reopen and system notification callbacks, and after `ApplicationHandle::update`. Calls such as `App::refresh_windows` and `App::set_global` in them no longer wait for an unrelated update.

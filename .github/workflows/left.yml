@@ -1,0 +1,37 @@
+name: Memory
+on:
+  push:
+    branches: [mem-b]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  memory:
+    name: ${{ matrix.display }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        display: [x11, wayland]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-arm
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: libs-arm64
+          path: libs
+          run-id: 51196937669
+          github-token: ${{ github.token }}
+      - env: { HEAD_LIB: drivers }
+        run: bash lab/setup.sh
+      - env:
+          DISPLAY_KIND: ${{ matrix.display }}
+        run: bash "lab/$DISPLAY_KIND.sh" python3 -I lab/left.py chat-fling-live sticker-grid-fling media-grid-fling search-typing
