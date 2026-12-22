@@ -4,7 +4,7 @@ use gpui::{
 };
 
 /// The most memory a window may take for the copy of its last frame, in bytes.
-const MAX_COPY_SIZE: u64 = 10 * 1024 * 1024;
+const MAX_COPY_SIZE: u64 = 16 * 1024 * 1024;
 
 /// How many calm frames in a row it takes to start using the copy. The first one that goes into
 /// it is drawn from scratch and copied, which only pays off if more of them follow.
