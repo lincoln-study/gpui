@@ -1,0 +1,8 @@
+# GROUP|CHECK|BRANCH|EXPECTED|CHANGE
+x11|x11|fix-x11-clipboard-multiple|pass|
+x11|x11|fix-x11-clipboard-multiple|fail|git checkout -q $base -- crates/gpui_platform_linux/src/linux/x11/clipboard.rs
+x11|x11|fix-x11-clipboard-multiple|fail|sed -i 's/Err(ReplyError::X11Error(_)) => return Ok(false),/Err(error @ ReplyError::X11Error(_)) => return Err(into_unknown(error)),/' crates/gpui_platform_linux/src/linux/x11/clipboard.rs
+x11apps|clipboard|fix-x11-clipboard-multiple|pass|
+rest|style|fix-x11-clipboard-multiple|pass|
+rest|unit|fix-x11-clipboard-multiple|pass|
+rest|lint|fix-x11-clipboard-multiple|pass|

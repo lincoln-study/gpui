@@ -1,0 +1,60 @@
+name: Clip checks
+on:
+  push:
+    branches: [clip-checks]
+permissions:
+  contents: read
+concurrency:
+  group: clip-checks-${{ github.sha }}
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: '0'
+jobs:
+  check:
+    runs-on: ${{ startsWith(matrix.group, 'notify') && 'ubuntu-24.04' || 'ubuntu-22.04' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [x11, x11apps, rest]
+    name: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - name: Source
+        run: |
+          git init -q src && cd src
+          git remote add origin https://github.com/${{ github.repository }}.git
+          git remote add upstream https://github.com/TelegramMessenger/gpui.git
+          git fetch -q --depth 30 upstream telegram
+          for branch in $(grep -v '^#' ../lab/spec.txt | cut -d'|' -f3 | sort -u); do
+            git fetch -q --depth 30 origin "$branch:refs/remotes/origin/$branch"
+          done
+          git checkout -q upstream/telegram
+      - name: Packages
+        run: |
+          case "${{ matrix.group }}" in
+            x11*) extra="xvfb xauth openbox xdotool xclip x11-xkb-utils x11-utils dbus dbus-user-session cinnamon-settings-daemon mate-settings-daemon xfce4-settings" ;;
+            wayland*) extra="sway wtype wl-clipboard" ;;
+            notify*) extra="xvfb dunst dbus dbus-user-session libglib2.0-bin jq" ;;
+            emoji*) extra="fonts-dejavu-core fonts-noto-color-emoji" ;;
+            *) extra="dbus" ;;
+          esac
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends build-essential libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config $extra
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/target
+          key: fix-${{ matrix.group }}-${{ github.sha }}
+          restore-keys: |
+            fix-${{ matrix.group }}-
+            fix-rest-
+      - name: Run
+        working-directory: src
+        run: bash ../lab/check.sh "${{ matrix.group }}"
