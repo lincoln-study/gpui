@@ -3,13 +3,21 @@
 
 mod bounds_tree;
 mod composite;
+mod damage;
 mod painted_frame;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+mod random_scenes;
 
 use composite::CompositeState;
 pub use composite::{CompositeCounters, CompositeGroup, CompositePath};
 #[cfg(any(test, feature = "test-support"))]
 pub use composite::{CompositeImage, max_channel_delta};
+pub use damage::{
+    AtlasChanges, Damage, DamageRegion, FrameDamage, FrameTarget, MAX_DAMAGE_REGIONS,
+};
 pub use painted_frame::PaintedFrame;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+pub use random_scenes::RandomScenes;
 
 use bounds_tree::BoundsTree;
 use gpui_util::canonical_float_bits;

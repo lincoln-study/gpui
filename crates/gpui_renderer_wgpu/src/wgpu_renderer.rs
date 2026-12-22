@@ -11,7 +11,7 @@ use log::warn;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
-use std::cell::RefCell;
+use std::cell::{LazyCell, RefCell};
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
@@ -140,22 +140,68 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
+/// A pipeline that exists once a frame draws with it, or after [`WgpuPipelines::create_all`].
+type LazyPipeline = LazyCell<wgpu::RenderPipeline, Box<dyn FnOnce() -> wgpu::RenderPipeline>>;
+
 struct WgpuPipelines {
-    quads: wgpu::RenderPipeline,
-    opaque_quads: wgpu::RenderPipeline,
-    clear_opaque: wgpu::RenderPipeline,
-    clear_transparent: wgpu::RenderPipeline,
-    shadows: wgpu::RenderPipeline,
-    path_tiles: wgpu::RenderPipeline,
-    underlines: wgpu::RenderPipeline,
-    mono_sprites: wgpu::RenderPipeline,
-    subpixel_sprites: Option<wgpu::RenderPipeline>,
-    poly_sprites: wgpu::RenderPipeline,
+    quads: LazyPipeline,
+    opaque_quads: LazyPipeline,
+    clear_opaque: LazyPipeline,
+    clear_transparent: LazyPipeline,
+    shadows: LazyPipeline,
+    path_tiles: LazyPipeline,
+    underlines: LazyPipeline,
+    mono_sprites: LazyPipeline,
+    subpixel_sprites: Option<LazyPipeline>,
+    poly_sprites: LazyPipeline,
     #[allow(dead_code)]
-    surfaces: wgpu::RenderPipeline,
+    surfaces: LazyPipeline,
     premultiplied_alpha: bool,
     alpha_mode: wgpu::CompositeAlphaMode,
     depth_format: wgpu::TextureFormat,
+}
+
+impl WgpuPipelines {
+    /// Creates every pipeline, so that no frame has to wait for one.
+    fn create_all(&self) {
+        let Self {
+            quads,
+            opaque_quads,
+            clear_opaque,
+            clear_transparent,
+            shadows,
+            path_tiles,
+            underlines,
+            mono_sprites,
+            subpixel_sprites,
+            poly_sprites,
+            surfaces,
+            premultiplied_alpha: _,
+            alpha_mode: _,
+            depth_format: _,
+        } = self;
+        for pipeline in [
+            quads,
+            opaque_quads,
+            clear_opaque,
+            clear_transparent,
+            shadows,
+            path_tiles,
+            underlines,
+            mono_sprites,
+            poly_sprites,
+            surfaces,
+        ]
+        .into_iter()
+        .chain(subpixel_sprites)
+        {
+            LazyCell::force(pipeline);
+        }
+    }
+}
+
+fn lazy_pipeline(create: impl FnOnce() -> wgpu::RenderPipeline + 'static) -> LazyPipeline {
+    LazyCell::new(Box::new(create))
 }
 
 /// One frame allocation of instance data, ready to bind.
@@ -340,7 +386,9 @@ impl PathScratch {
 mod custom;
 mod effect;
 mod group_targets;
+mod last_frame;
 use group_targets::GroupTargetPool;
+use last_frame::LastFrame;
 struct WgpuRendererCore {
     custom: custom::Cache,
     effects: effect::Effects,
@@ -405,6 +453,17 @@ pub struct WgpuRenderer {
     needs_redraw: bool,
     /// What the surface shows, unless it has to be drawn again.
     shown: Option<PaintedFrame>,
+    /// Kept if the surface can be copied to and is drawn on the processor.
+    last_frame: Option<LastFrame>,
+}
+
+/// Where a frame is drawn.
+#[derive(Clone, Copy)]
+struct FrameTexture<'a> {
+    view: &'a wgpu::TextureView,
+    size: Size<DevicePixels>,
+    /// A texture of the same size to copy the drawn frame to.
+    copy_to: Option<&'a wgpu::Texture>,
 }
 
 /// The format of a surface's textures, and the format GPUI draws into them with.
@@ -657,7 +716,7 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: surface_usage(&surface_caps),
+            usage: surface_usage(adapter, &surface_caps),
             format: formats.texture,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -695,6 +754,7 @@ impl WgpuRenderer {
         let alpha_mode = surface_config.alpha_mode;
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
+        let last_frame = LastFrame::for_surface(&surface_config);
 
         Ok(Self {
             context: gpu_context,
@@ -712,6 +772,7 @@ impl WgpuRenderer {
             last_surface_error: None,
             needs_redraw: false,
             shown: None,
+            last_frame,
         })
     }
 }
@@ -931,6 +992,7 @@ impl WgpuRendererCore {
         depth_format: wgpu::TextureFormat,
         dual_source_blending: bool,
         uses_texture_instance_data: bool,
+        device_type: wgpu::DeviceType,
     ) -> WgpuPipelines {
         // Diagnostic guard: verify the device actually has
         // DUAL_SOURCE_BLENDING. We have a crash report (ZED-5G1) where a
@@ -986,9 +1048,9 @@ impl WgpuRendererCore {
             write_mask: wgpu::ColorWrites::ALL,
         };
 
-        let create_pipeline = |name: &str,
-                               vs_entry: &str,
-                               fs_entry: &str,
+        let create_pipeline = |name: &'static str,
+                               vs_entry: &'static str,
+                               fs_entry: &'static str,
                                globals_layout: &wgpu::BindGroupLayout,
                                data_layout: &wgpu::BindGroupLayout,
                                texture_layout: Option<&wgpu::BindGroupLayout>,
@@ -1004,40 +1066,44 @@ impl WgpuRendererCore {
                 immediate_size: 0,
             });
 
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vs_entry),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fs_entry),
-                    targets: color_targets,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
-                    depth_write_enabled: Some(depth_write_enabled),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
+            let (device, module) = (device.clone(), module.clone());
+            let color_targets = color_targets.to_vec();
+            lazy_pipeline(move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(name),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vs_entry),
+                        buffers: &[],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fs_entry),
+                        targets: &color_targets,
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology,
+                        strip_index_format: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        polygon_mode: wgpu::PolygonMode::Fill,
+                        unclipped_depth: false,
+                        conservative: false,
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: Some(depth_write_enabled),
+                        depth_compare: Some(wgpu::CompareFunction::Greater),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
             })
         };
 
@@ -1217,42 +1283,46 @@ impl WgpuRendererCore {
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         };
-        let make_clear = |label: &str, entry_point: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&clear_layout),
-                vertex: wgpu::VertexState {
-                    module: &clear_shader,
-                    entry_point: Some("vs_clear"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &clear_shader,
-                    entry_point: Some(entry_point),
-                    targets: &[Some(clear_target.clone())],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
+        let make_clear = |label: &'static str, entry_point: &'static str| {
+            let (device, clear_layout) = (device.clone(), clear_layout.clone());
+            let (clear_shader, clear_target) = (clear_shader.clone(), clear_target.clone());
+            lazy_pipeline(move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&clear_layout),
+                    vertex: wgpu::VertexState {
+                        module: &clear_shader,
+                        entry_point: Some("vs_clear"),
+                        buffers: &[],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &clear_shader,
+                        entry_point: Some(entry_point),
+                        targets: &[Some(clear_target.clone())],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
             })
         };
         let clear_opaque = make_clear("clear_rect_opaque", "fs_clear_opaque");
         let clear_transparent = make_clear("clear_rect_transparent", "fs_clear_transparent");
 
-        WgpuPipelines {
+        let pipelines = WgpuPipelines {
             quads,
             opaque_quads,
             clear_opaque,
@@ -1267,7 +1337,12 @@ impl WgpuRendererCore {
             premultiplied_alpha,
             alpha_mode,
             depth_format,
+        };
+        // Without a GPU, each pipeline takes main memory, and few windows draw with all of them.
+        if device_type != wgpu::DeviceType::Cpu {
+            pipelines.create_all();
         }
+        pipelines
     }
 }
 
@@ -1291,7 +1366,7 @@ impl WgpuRenderer {
                 width, height, self.max_texture_size, clamped_width, clamped_height
             );
         }
-        self.shown = None;
+        self.forget_shown();
         self.surface_config.width = clamped_width.max(1);
         self.surface_config.height = clamped_height.max(1);
 
@@ -1301,7 +1376,7 @@ impl WgpuRenderer {
     }
 
     pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
-        self.shown = None;
+        self.forget_shown();
         self.is_bgr = is_bgr;
         if let Some(core) = self.core_mut() {
             core.is_bgr = is_bgr;
@@ -1317,7 +1392,7 @@ impl WgpuRenderer {
         if new_alpha_mode == self.surface_config.alpha_mode {
             return;
         }
-        self.shown = None;
+        self.forget_shown();
         self.surface_config.alpha_mode = new_alpha_mode;
         let format = SurfaceFormats::of(&self.surface_config).view;
 
@@ -1363,6 +1438,14 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
+    /// Makes the next frame redraw everything, even if its scene is the same.
+    fn forget_shown(&mut self) {
+        self.shown = None;
+        if let Some(last_frame) = &mut self.last_frame {
+            last_frame.forget();
+        }
+    }
+
     /// Whether the surface already shows `scene`, so that drawing it would change nothing.
     pub fn shows(&self, scene: &Scene) -> bool {
         matches!(self.state, RendererState::Ready { .. })
@@ -1403,6 +1486,8 @@ impl WgpuRenderer {
                 .observe_error(&mut self.observed_error_generation)
         }) {
             self.failed_frame_count += 1;
+            // Its copy may be what failed, and then every other frame would fail.
+            self.last_frame = None;
             log::error!(
                 "GPU error during frame (failure {} of 10): {error}",
                 self.failed_frame_count
@@ -1452,14 +1537,16 @@ impl WgpuRenderer {
             format: Some(SurfaceFormats::of(&self.surface_config).view),
             ..Default::default()
         });
-        if let Err(error) = core.render_frame(
-            scene,
-            &frame.texture,
-            &frame_view,
+        let target = FrameTexture {
+            view: &frame_view,
             size,
-            wgpu::Color::TRANSPARENT,
-            None,
-        ) {
+            copy_to: None,
+        };
+        let drawn = match &mut self.last_frame {
+            Some(last_frame) => core.render_changes(last_frame, scene, target),
+            None => core.render_frame(scene, target, wgpu::Color::TRANSPARENT, None),
+        };
+        if let Err(error) = drawn {
             log::error!("{error:#}");
             return false;
         }
@@ -1498,6 +1585,7 @@ impl WgpuRendererCore {
             DEPTH16_FORMAT,
             dual_source_blending,
             uses_texture_instance_data,
+            context.adapter.get_info().device_type,
         );
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas_sampler"),
@@ -1647,6 +1735,7 @@ impl WgpuRendererCore {
             depth_format,
             self.dual_source_blending,
             self.uses_texture_instance_data,
+            self.adapter_info.device_type,
         );
     }
 
@@ -1663,28 +1752,55 @@ impl WgpuRendererCore {
         &mut self.resources
     }
 
+    /// Draws `scene` into `target`. If little changed since the last frame, draws the changes
+    /// into its copy instead, and copies the result to `target`.
+    fn render_changes(
+        &mut self,
+        last_frame: &mut LastFrame,
+        scene: &Scene,
+        target: FrameTexture<'_>,
+    ) -> Result<()> {
+        let update = last_frame.update(
+            &self.resources.device,
+            self.target_format,
+            scene,
+            &self.atlas.take_changes(),
+            target.size,
+        );
+        let clear_color = wgpu::Color::TRANSPARENT;
+        let drawn = match &update {
+            Some(update) => {
+                let copy = FrameTexture {
+                    view: &update.view,
+                    copy_to: Some(target.view.texture()),
+                    ..target
+                };
+                self.render_frame_damaged(scene, copy, clear_color, update.damage, None)
+            }
+            None => self.render_frame(scene, target, clear_color, None),
+        };
+        drawn.inspect_err(|_| last_frame.forget())
+    }
+
     fn render_frame(
         &mut self,
         scene: &Scene,
-        target: &wgpu::Texture,
-        target_view: &wgpu::TextureView,
-        size: Size<DevicePixels>,
+        target: FrameTexture<'_>,
         clear_color: wgpu::Color,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
-        self.render_frame_damaged(scene, target, target_view, size, clear_color, None, queries)
+        self.render_frame_damaged(scene, target, clear_color, None, queries)
     }
 
     fn render_frame_damaged(
         &mut self,
         scene: &Scene,
-        target: &wgpu::Texture,
-        target_view: &wgpu::TextureView,
-        size: Size<DevicePixels>,
+        target: FrameTexture<'_>,
         clear_color: wgpu::Color,
         damage: Option<gpui::Bounds<DevicePixels>>,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
+        let size = target.size;
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
             "invalid render target size: {size:?}"
@@ -1711,28 +1827,18 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame_damaged(
-            scene,
-            target,
-            target_view,
-            size,
-            clear_color,
-            damage,
-            queries,
-        )
-        .inspect_err(|_| {
-            // Queue writes are staged before encoding; flush them even if the frame fails.
-            self.resources.queue.submit(std::iter::empty());
-            self.effects.discard_images();
-        })
+        self.record_frame_damaged(scene, target, clear_color, damage, queries)
+            .inspect_err(|_| {
+                // Queue writes are staged before encoding; flush them even if the frame fails.
+                self.resources.queue.submit(std::iter::empty());
+                self.effects.discard_images();
+            })
     }
 
     fn record_frame_damaged(
         &mut self,
         scene: &Scene,
-        frame_texture: &wgpu::Texture,
-        frame_view: &wgpu::TextureView,
-        size: Size<DevicePixels>,
+        target: FrameTexture<'_>,
         clear_color: wgpu::Color,
         damage: Option<gpui::Bounds<DevicePixels>>,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
@@ -1743,15 +1849,8 @@ impl WgpuRendererCore {
             self.max_texture_size,
             scene.composite_groups(),
         )?;
-        let recorded = self.record_prepared_frame_damaged(
-            scene,
-            frame_texture,
-            frame_view,
-            size,
-            clear_color,
-            damage,
-            queries,
-        );
+        let recorded =
+            self.record_prepared_frame_damaged(scene, target, clear_color, damage, queries);
         match recorded {
             Ok(submission) => {
                 self.group_targets.note_submission(submission);
@@ -1768,13 +1867,12 @@ impl WgpuRendererCore {
     fn record_prepared_frame_damaged(
         &mut self,
         scene: &Scene,
-        frame_texture: &wgpu::Texture,
-        frame_view: &wgpu::TextureView,
-        size: Size<DevicePixels>,
+        target: FrameTexture<'_>,
         clear_color: wgpu::Color,
         damage: Option<gpui::Bounds<DevicePixels>>,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<Option<wgpu::SubmissionIndex>> {
+        let size = target.size;
         let depth_scale = quad_depth_scale(scene.quads.len());
         let depth_format = scene_depth_format(scene, depth_scale);
         self.use_depth_format(depth_format);
@@ -1829,7 +1927,7 @@ impl WgpuRendererCore {
 
         // Each backdrop effect reads the frame, so it splits the frame into another render pass, and the whole
         // frame has to be drawn.
-        let effects_on = scene.has_effects() && self.effects.usable(frame_texture);
+        let effects_on = scene.has_effects() && self.effects.usable(target.view.texture());
         self.effects.begin_frame(effects_on);
         let damage = damage.filter(|_| !effects_on);
         // A pass draws only its own opaque quads ahead of the rest, so that no effect sees a quad that belongs
@@ -1860,7 +1958,7 @@ impl WgpuRendererCore {
             };
             let mut pass = begin_scene_pass(
                 &mut encoder,
-                frame_view,
+                target.view,
                 &depth_view,
                 color_load,
                 &mut queries,
@@ -2067,8 +2165,8 @@ impl WgpuRendererCore {
                                 painted = effect_quads.next().unwrap_or(scene.quads.len());
                             }
                             let frame = effect::Frame {
-                                texture: frame_texture,
-                                view: frame_view,
+                                texture: target.view.texture(),
+                                view: target.view,
                                 view_format: self.target_format,
                             };
                             for group in effect::groups(&effects) {
@@ -2082,7 +2180,7 @@ impl WgpuRendererCore {
                             }
                             pass = begin_scene_pass(
                                 &mut encoder,
-                                frame_view,
+                                target.view,
                                 &depth_view,
                                 wgpu::LoadOp::Load,
                                 &mut queries,
@@ -2110,6 +2208,13 @@ impl WgpuRendererCore {
                 }
             }
             end_scene_pass(pass, &mut queries);
+        }
+        if let Some(texture) = target.copy_to {
+            encoder.copy_texture_to_texture(
+                target.view.texture().as_image_copy(),
+                texture.as_image_copy(),
+                texture.size(),
+            );
         }
 
         Ok(self
@@ -2814,7 +2919,7 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
-        self.shown = None;
+        self.forget_shown();
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { mut core, surface } => {
                 drop(surface);
@@ -2856,14 +2961,16 @@ impl WgpuRenderer {
         };
         let alpha_mode_changed = alpha_mode != self.surface_config.alpha_mode;
 
-        self.shown = None;
+        self.forget_shown();
         self.surface_config.width = width;
         self.surface_config.height = height;
         self.surface_config.alpha_mode = alpha_mode;
         if let Some(shared) = &self.context
             && let Some(context) = shared.borrow().as_ref()
         {
-            self.surface_config.usage = surface_usage(&surface.get_capabilities(&context.adapter));
+            let capabilities = surface.get_capabilities(&context.adapter);
+            self.surface_config.usage = surface_usage(&context.adapter, &capabilities);
+            self.last_frame = LastFrame::for_surface(&self.surface_config);
         }
         if let Some(mode) = config.preferred_present_mode {
             self.surface_config.present_mode = mode;
@@ -2894,6 +3001,7 @@ impl WgpuRenderer {
     pub fn destroy(&mut self) {
         // Release surface-bound GPU resources eagerly so the underlying native
         // window can be destroyed before the renderer itself is dropped.
+        self.forget_shown();
         self.state = RendererState::Released;
     }
 
@@ -2945,6 +3053,7 @@ impl WgpuRenderer {
             log::warn!("GPU device lost, recreating context...");
 
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
+            self.last_frame = None;
             self.state = RendererState::Released;
             *gpu_context.borrow_mut() = None;
 
@@ -3355,11 +3464,12 @@ impl WgpuHeadlessRenderer {
         }
         self.ensure_render_target(size)?;
         let effective_damage = if had_target { damage } else { None };
-        let target = self
+        let view = self
             .render_target
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let (texture, view) = (target.texture.clone(), target.view.clone());
+            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?
+            .view
+            .clone();
         #[cfg(feature = "bench-support")]
         let recorded_frame = self.gpu_frame_profiler.is_some() && time_on_gpu;
         #[cfg(feature = "bench-support")]
@@ -3378,9 +3488,11 @@ impl WgpuHeadlessRenderer {
         };
         let result = self.core.render_frame_damaged(
             scene,
-            &texture,
-            &view,
-            size,
+            FrameTexture {
+                view: &view,
+                size,
+                copy_to: None,
+            },
             wgpu::Color::BLACK,
             effective_damage,
             queries,
@@ -3598,9 +3710,17 @@ trait FrameQueries {
     fn pass_ending(&mut self, pass: &mut wgpu::RenderPass<'_>);
 }
 
-/// Backdrop effects copy the frame, which not every surface allows.
-fn surface_usage(capabilities: &wgpu::SurfaceCapabilities) -> wgpu::TextureUsages {
-    wgpu::TextureUsages::RENDER_ATTACHMENT | (capabilities.usages & wgpu::TextureUsages::COPY_SRC)
+/// Backdrop effects copy the frame, and [`LastFrame`] is copied to it, which not every surface
+/// allows.
+fn surface_usage(
+    adapter: &wgpu::Adapter,
+    capabilities: &wgpu::SurfaceCapabilities,
+) -> wgpu::TextureUsages {
+    let mut copies = wgpu::TextureUsages::COPY_SRC;
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        copies |= wgpu::TextureUsages::COPY_DST;
+    }
+    wgpu::TextureUsages::RENDER_ATTACHMENT | (capabilities.usages & copies)
 }
 
 fn instance_range(range: Range<usize>) -> Range<u32> {
@@ -3679,7 +3799,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "bench-support"))]
+    #[cfg(not(target_family = "wasm"))]
     fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         let bounds = Bounds {
             origin: Point {
@@ -4782,6 +4902,314 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Gives the renderer a new target, whose content is lost like that of a surface's texture.
+    #[cfg(not(target_family = "wasm"))]
+    fn next_surface_texture(
+        renderer: &mut WgpuHeadlessRenderer,
+        size: Size<DevicePixels>,
+    ) -> wgpu::TextureView {
+        let device = &renderer.core.resources.device;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("surface_texture"),
+            size: wgpu::Extent3d {
+                width: size.width.0 as u32,
+                height: size.height.0 as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: renderer.core.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        renderer.render_target = Some(HeadlessRenderTarget {
+            texture,
+            view: view.clone(),
+        });
+        view
+    }
+
+    /// Draws `scene` as the next frame of a window on a software adapter, and returns the
+    /// result next to a frame drawn from scratch.
+    #[cfg(not(target_family = "wasm"))]
+    fn changed_and_full(
+        renderer: &mut WgpuHeadlessRenderer,
+        last_frame: &mut LastFrame,
+        scene: &Scene,
+    ) -> anyhow::Result<(gpui::BgraImage, gpui::BgraImage)> {
+        let size = device_size(128, 128);
+        let view = next_surface_texture(renderer, size);
+        let target = FrameTexture {
+            view: &view,
+            size,
+            copy_to: None,
+        };
+        renderer.core.render_changes(last_frame, scene, target)?;
+        let changed = renderer.read_image()?;
+
+        let view = next_surface_texture(renderer, size);
+        let target = FrameTexture {
+            view: &view,
+            size,
+            copy_to: None,
+        };
+        renderer
+            .core
+            .render_frame(scene, target, wgpu::Color::TRANSPARENT, None)?;
+        Ok((changed, renderer.read_image()?))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn insert_image(
+        renderer: &WgpuHeadlessRenderer,
+        key: &gpui::AtlasKey,
+        bgra: [u8; 4],
+    ) -> anyhow::Result<gpui::AtlasTile> {
+        use gpui::PlatformAtlas as _;
+
+        let bytes = bgra.repeat(16 * 16);
+        renderer
+            .core
+            .atlas
+            .get_or_insert_with(key.clone(), &mut || {
+                Ok(Some((device_size(16, 16), bytes.as_slice().into())))
+            })?
+            .context("the atlas has no room for the image")
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn image_key(id: usize) -> gpui::AtlasKey {
+        gpui::AtlasKey::Image(gpui::RenderImageParams {
+            image_id: gpui::ImageId(id),
+            frame_index: 0,
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn redrawing_changes_matches_redrawing_everything() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut last_frame = LastFrame::default();
+        let mut scenes = gpui::RandomScenes::new(&*renderer.core.atlas)?;
+        let mut copied = 0;
+        for frame in 0..200 {
+            let scene = scenes.next_scene();
+            let (changed, full) = changed_and_full(&mut renderer, &mut last_frame, &scene)?;
+            assert!(changed == full, "frame {frame} differs");
+            copied += usize::from(last_frame.is_copied());
+        }
+        assert!(copied > 100, "only {copied} frames went into the copy");
+        Ok(())
+    }
+
+    /// A small quad at `x` over a background that fills the window.
+    #[cfg(not(target_family = "wasm"))]
+    fn moving_quad_scene(background: Hsla, x: f32, size: Size<DevicePixels>) -> Scene {
+        let (width, height) = (size.width.0 as f32, size.height.0 as f32);
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0.0, 0.0, width, height, background));
+        scene.insert_primitive(solid_quad(x, 8.0, 16.0, 16.0, gpui::blue()));
+        scene.finish();
+        scene
+    }
+
+    /// Records a frame with the small quad at `x`, and returns the part of it to draw into the
+    /// copy of the last frame, if the copy is used.
+    #[cfg(not(target_family = "wasm"))]
+    fn record_moving_quad(
+        renderer: &WgpuHeadlessRenderer,
+        last_frame: &mut LastFrame,
+        background: Hsla,
+        x: f32,
+        size: Size<DevicePixels>,
+    ) -> Option<Option<gpui::Bounds<DevicePixels>>> {
+        let update = last_frame.update(
+            &renderer.core.resources.device,
+            renderer.core.target_format,
+            &moving_quad_scene(background, x, size),
+            &gpui::AtlasChanges::default(),
+            size,
+        );
+        update.map(|update| update.damage)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn only_calm_frames_are_drawn_into_the_copy_of_the_last_frame() -> anyhow::Result<()> {
+        let renderer = WgpuHeadlessRenderer::new()?;
+        let size = device_size(128, 128);
+        let mut last_frame = LastFrame::default();
+        let mut record =
+            |background, x| record_moving_quad(&renderer, &mut last_frame, background, x, size);
+        let moved = Some(gpui::Bounds {
+            origin: gpui::point(DevicePixels(15), DevicePixels(7)),
+            size: device_size(26, 18),
+        });
+
+        // The first frame changes everything, and the ones after it may do so as well.
+        assert_eq!(record(gpui::red(), 16.0), None);
+        assert_eq!(record(gpui::red(), 24.0), None);
+        assert_eq!(record(gpui::red(), 16.0), None);
+        // The copy doesn't hold the last frame yet.
+        assert_eq!(record(gpui::red(), 24.0), Some(None));
+        assert_eq!(record(gpui::red(), 16.0), Some(moved));
+        // After several calm frames in a row, the next ones likely go on as well.
+        assert_eq!(record(gpui::green(), 16.0), None);
+        assert_eq!(record(gpui::green(), 24.0), Some(None));
+        assert_eq!(record(gpui::green(), 16.0), Some(moved));
+        // This time, only two of them came in a row.
+        assert_eq!(record(gpui::red(), 16.0), None);
+        assert_eq!(record(gpui::red(), 24.0), None);
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn calm_frames_are_noticed_after_many_busy_ones() -> anyhow::Result<()> {
+        let renderer = WgpuHeadlessRenderer::new()?;
+        let size = device_size(128, 128);
+        for busy_frames in 40..48 {
+            let mut last_frame = LastFrame::default();
+            let mut record =
+                |background, x| record_moving_quad(&renderer, &mut last_frame, background, x, size);
+            for frame in 0..busy_frames {
+                let background = [gpui::red(), gpui::green()][frame % 2];
+                assert_eq!(record(background, 16.0), None);
+            }
+            let is_noticed = (0..12).any(|frame| {
+                let damage = record(gpui::black(), 16.0 + frame as f32);
+                damage.flatten().is_some()
+            });
+            assert!(is_noticed, "after {busy_frames} busy frames");
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn large_windows_keep_no_copy_of_the_last_frame() -> anyhow::Result<()> {
+        let renderer = WgpuHeadlessRenderer::new()?;
+        for (height, is_kept) in [(1280, true), (1281, false)] {
+            let size = device_size(2048, height);
+            let mut last_frame = LastFrame::default();
+            for x in [8.0, 16.0, 24.0, 32.0] {
+                record_moving_quad(&renderer, &mut last_frame, gpui::red(), x, size);
+            }
+            assert_eq!(last_frame.is_copied(), is_kept, "{size:?}");
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn sprites_are_redrawn_when_their_atlas_tile_is_replaced() -> anyhow::Result<()> {
+        use gpui::PlatformAtlas as _;
+
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut last_frame = LastFrame::default();
+        let (kept, replaced) = (image_key(1), image_key(2));
+        insert_image(&renderer, &kept, [0, 0, 0, 255])?;
+        let sprite_scene = |tile| {
+            let bounds = gpui::Bounds {
+                origin: gpui::point(8.0.into(), 8.0.into()),
+                size: gpui::size(16.0.into(), 16.0.into()),
+            };
+            let mut scene = Scene::default();
+            scene.insert_primitive(gpui::PolychromeSprite {
+                order: 0,
+                corner_curve: Default::default(),
+                pad: 0,
+                tile,
+                grayscale: false.into(),
+                opacity: 1.0,
+                bounds,
+                content_mask: ContentMask { bounds },
+                corner_radii: Default::default(),
+            });
+            scene.finish();
+            scene
+        };
+
+        let red = insert_image(&renderer, &replaced, [0, 0, 255, 255])?;
+        let (_, before) = changed_and_full(&mut renderer, &mut last_frame, &sprite_scene(red))?;
+        // Several calm frames fill the copy.
+        while !last_frame.is_copied() {
+            changed_and_full(&mut renderer, &mut last_frame, &sprite_scene(red))?;
+        }
+        renderer.core.atlas.remove(&replaced);
+        let blue = insert_image(&renderer, &replaced, [255, 0, 0, 255])?;
+        assert_eq!(red.bounds, blue.bounds, "the atlas should reuse the tile");
+        let (changed, full) = changed_and_full(&mut renderer, &mut last_frame, &sprite_scene(red))?;
+        assert!(changed == full);
+        assert!(changed != before);
+        Ok(())
+    }
+
+    /// The copy of the last frame misses the frames that were drawn without it.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_small_change_after_a_frame_drawn_from_scratch_keeps_the_rest() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut last_frame = LastFrame::default();
+        let calm_scenes = |background| {
+            [8.0, 16.0, 24.0, 32.0, 40.0]
+                .map(|x| moving_quad_scene(background, x, device_size(128, 128)))
+        };
+        let scenes = calm_scenes(gpui::red())
+            .into_iter()
+            .chain(calm_scenes(gpui::green()))
+            .chain([recorded_group_scene(0.0, 0.0, 32.0, 24.0)])
+            .chain(calm_scenes(gpui::green()));
+        for (frame, scene) in scenes.enumerate() {
+            let (changed, full) = changed_and_full(&mut renderer, &mut last_frame, &scene)?;
+            assert!(changed == full, "frame {frame} differs");
+        }
+        Ok(())
+    }
+
+    /// An effect reads everything below it, so its frame needs all of that and no copy.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn frames_with_a_backdrop_effect_are_drawn_without_the_copy() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut last_frame = LastFrame::default();
+        let effect_scene = |x| {
+            let inversion = gpui::test_effects::inversion([x, 4.0, 48.0, 48.0], [128, 128]);
+            let whole_window = ContentMask {
+                bounds: solid_quad(0.0, 0.0, 128.0, 128.0, gpui::red()).bounds,
+            };
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0.0, 0.0, 128.0, 128.0, gpui::red()));
+            scene.insert_primitive(gpui::PaintCustom::backdrop_effect(
+                Rc::new(inversion),
+                whole_window,
+            ));
+            scene.insert_primitive(solid_quad(x, 8.0, 16.0, 16.0, gpui::blue()));
+            scene.finish();
+            scene
+        };
+        for _ in 0..2 {
+            for x in [8.0, 16.0, 24.0, 32.0, 40.0] {
+                let scene = moving_quad_scene(gpui::red(), x, device_size(128, 128));
+                let (changed, full) = changed_and_full(&mut renderer, &mut last_frame, &scene)?;
+                assert!(changed == full, "no effect, quad at {x}");
+            }
+            assert!(last_frame.is_copied());
+            for x in [40.0, 48.0] {
+                let scene = effect_scene(x);
+                let (changed, full) = changed_and_full(&mut renderer, &mut last_frame, &scene)?;
+                assert!(changed == full, "effect at {x}");
+                assert!(!last_frame.is_copied());
+            }
+        }
+        Ok(())
     }
 
     #[test]
