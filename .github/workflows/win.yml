@@ -72,16 +72,16 @@ jobs:
           name: app-${{ matrix.arch }}
       - run: tar xf app.tar && ls -la app app/*
       - name: Machine
-        run: python -I lab/machine.py
+        run: python lab/machine.py
       - name: Scenes
-        run: python -I lab/facts.py
+        run: python lab/facts.py
       - name: Memory
         if: always()
-        run: python -I lab/memory.py
+        run: python lab/memory.py
       - name: Profile
         if: always()
         timeout-minutes: 35
-        run: python -I lab/profile.py
+        run: python lab/profile.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
