@@ -3,6 +3,10 @@
 set -uo pipefail
 display=$1 script=$2; shift 2
 unset DISPLAY WAYLAND_DISPLAY
+if [ "$script" = window ]; then
+  if [ "$display" = x11 ]; then exec xvfb-run -a -s "-screen 0 1280x900x24" python3 -I bench/window.py "$@"; fi
+  exec bash bench/window_wayland.sh "$@"
+fi
 if [ "$display" = x11 ]; then
   exec xvfb-run -a -s "-screen 0 2560x1600x24" python3 -I "bench/$script.py" "$@"
 fi

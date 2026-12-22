@@ -7,7 +7,7 @@ permissions:
   actions: read
 env:
   LOOM: 4f58b4b2b42794087955c316a27fb16813971cb4
-  BASE: 541d84193bd23586249d798024ff2824422bca38
+  BASE: 5b6c9ef1adc82e016c47acb8d2a0cc9db48e69a0
 jobs:
   plan:
     runs-on: ubuntu-24.04

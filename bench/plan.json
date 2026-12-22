@@ -1,10 +1,12 @@
 {
-  "systems": ["x64", "arm"],
+  "systems": ["arm", "x64"],
   "libs": {
-    "base": "541d84193bd23586249d798024ff2824422bca38",
-    "trace": "435ad59949d24a18a881fc85db2fe4f77433e686"
+    "base": "5b6c9ef1adc82e016c47acb8d2a0cc9db48e69a0",
+    "final": "6ba5b6054874c4ff9f1a86366d93e70407b8e6a8"
   },
   "jobs": [
-    {"script": "trace", "scenes": "all", "displays": ["x11"], "split": 6, "systems": ["x64"]}
+    {"name": "window", "script": "window", "args": ["base,final"], "scenes": "", "displays": ["x11", "wayland"], "split": 1, "systems": ["x64"]},
+    {"name": "one", "script": "compare", "args": ["8", "base,final"], "scenes": "all", "displays": ["x11", "wayland"], "split": 5},
+    {"name": "more", "script": "compare", "args": ["24", "base,final"], "scenes": "sticker-grid-fling", "displays": ["x11", "wayland"], "split": 1}
   ]
 }
