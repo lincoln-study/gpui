@@ -1,0 +1,59 @@
+name: Duel
+on:
+  push:
+    branches: [duel-b]
+permissions:
+  contents: read
+  actions: read
+env:
+  LOOM: 4b64cb585eab73d61596cb03e6b97a18821df3f9
+jobs:
+  rest:
+    name: rest ${{ matrix.display }} ${{ matrix.scenes }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { display: x11, scenes: chat-albums-loading chat-context-menu chat-emoji-wall }
+          - { display: x11, scenes: chat-glass-chrome chat-history-prepend chat-rich-text }
+          - { display: x11, scenes: chat-selection chat-stream-burst chatlist-folders }
+          - { display: x11, scenes: chatlist-hover-sweep chatlist-reorder gift-grid-live }
+          - { display: x11, scenes: media-grid-zoom media-viewer-morph modal-over-list }
+          - { display: x11, scenes: nested-cards player-morph-glass }
+          - { display: wayland, scenes: chat-context-menu chat-emoji-wall chat-glass-chrome }
+          - { display: wayland, scenes: chat-rich-text chat-selection chat-stream-burst }
+          - { display: wayland, scenes: chatlist-animated-rows chatlist-folders chatlist-hover-sweep }
+          - { display: wayland, scenes: chatlist-reorder emoji-picker-fling emoji-search-morph }
+          - { display: wayland, scenes: gift-grid-live media-grid-zoom nested-cards }
+          - { display: wayland, scenes: player-morph-glass profile-parallax push-while-streaming }
+          - { display: wayland, scenes: search-results-fling stories-collapse theme-switch }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-arm64
+          run-id: 51182790434
+          github-token: ${{ github.token }}
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y --no-install-recommends ffmpeg grim imagemagick libegl1 libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers sway xauth xvfb
+          tar xzf app.tar.gz
+          sha256sum base/LoomDesktop/libloom_gpui.so head/LoomDesktop/libloom_gpui.so
+      - name: Measure
+        env:
+          DISPLAY_KIND: ${{ matrix.display }}
+          SCENES: ${{ matrix.scenes }}
+        run: bash "lab/$DISPLAY_KIND.sh" python3 -I lab/duel.py $SCENES
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rest3-${{ matrix.display }}-${{ strategy.job-index }}
+          path: result
+          retention-days: 14
