@@ -1,24 +1,43 @@
-"""Time, cycles and memory of the scenes, three runs each."""
+"""Time, cycles and memory of scenes, every build in turns. Lines of lab/plan.txt: turns | scenes | builds."""
 import statistics
 from common import *
 
-names = variants()
-print(f"{'scene':22}{'build':10}{'ms/frame':>9}{'Mcycles':>9}{'peak MB':>9}{'frame p50':>10}{'p95':>8}{'wall s':>8}   runs", flush=True)
 rows = {}
-for scene in SCENES:
-    for turn in range(3):
-        for name in names if turn % 2 == 0 else reversed(names):
-            report = bench(name, scene)
-            if report:
-                rows.setdefault((scene, name), []).append(report)
-    for name in names:
-        runs = rows.get((scene, name), [])
-        if not runs:
-            continue
-        time = [r["processMs"] / r["frames"] for r in runs]
-        cycles = [r.get("megaCycles") or 0 for r in runs]
-        memory = [r["peakMegabytes"] for r in runs]
-        print(f"{scene:22}{name:10}{statistics.median(time):9.2f}{statistics.median(cycles):9.0f}{statistics.median(memory):9.1f}"
-              f"{statistics.median([percentile(r['frameMs'], .5) for r in runs]):10.2f}{statistics.median([percentile(r['frameMs'], .95) for r in runs]):8.2f}{statistics.median([r['wallMs'] for r in runs]) / 1000:8.1f}"
-              f"   {' '.join(f'{t:.1f}/{c:.0f}/{m:.1f}' for t, c, m in zip(time, cycles, memory))}", flush=True)
+
+
+def middle(runs, value):
+    return statistics.median([value(run) for run in runs])
+
+
+def measure(turns, scenes, names):
+    print(f"\n{'scene':22}{'build':10}{'ms/frame':>9}{'vs first':>9}{'Mcycles':>9}{'peak MB':>9}{'frame p50':>10}{'p95':>8}{'wall s':>8}   runs", flush=True)
+    for scene in scenes:
+        for turn in range(turns):
+            for name in names if turn % 2 == 0 else reversed(names):
+                report = bench(name, scene)
+                if report:
+                    rows.setdefault((scene, name), []).append(report)
+        base = None
+        for name in names:
+            runs = rows.get((scene, name), [])
+            if not runs:
+                continue
+            time = [r["processMs"] / r["frames"] for r in runs]
+            cycles = [(r.get("megaCycles") or 0) / r["frames"] for r in runs]
+            memory = [r["peakMegabytes"] for r in runs]
+            best = statistics.median(cycles) or statistics.median(time)
+            base = base or best
+            print(f"{scene:22}{name:10}{statistics.median(time):9.2f}{100 * (best / base - 1):8.1f}%{statistics.median(cycles):9.1f}{statistics.median(memory):9.1f}"
+                  f"{middle(runs, lambda r: percentile(r['frameMs'], .5)):10.2f}{middle(runs, lambda r: percentile(r['frameMs'], .95)):8.2f}{middle(runs, lambda r: r['wallMs']) / 1000:8.1f}"
+                  f"   {' '.join(f'{t:.1f}/{c:.0f}/{m:.1f}' for t, c, m in zip(time, cycles, memory))}", flush=True)
+        for name in names:
+            runs = [r for r in rows.get((scene, name), []) if r["lab"]]
+            if runs:
+                print(f"      {name:10}" + " ".join(key + "=" + "/".join(f"{middle(runs, lambda r: r['lab'][key][i]):.2f}" for i in range(len(runs[0]["lab"][key]))) for key in runs[0]["lab"]), flush=True)
+
+
+for line in (ROOT / "lab/plan.txt").read_text().split("\n"):
+    if line.strip() and not line.startswith("#"):
+        turns, scenes, names = (part.split() for part in line.split("|"))
+        measure(int(turns[0]), scenes if scenes != ["all"] else SCENES, names if names != ["all"] else variants())
 (RESULT / "facts.json").write_text(json.dumps([{"scene": s, "build": n, "runs": r} for (s, n), r in rows.items()]))

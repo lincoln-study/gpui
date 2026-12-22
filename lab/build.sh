@@ -13,7 +13,7 @@ command -v python3 || { mkdir -p shim; printf '#!/bin/sh\nexec python "$@"\n' > 
 python3 --version; rustup --version; rustc -vV || true
 fetch Loom https://github.com/TelegramMessenger/Loom.git "$loom"
 mapfile -t variants < <(grep -v '^#' lab/variants.txt)
-read -r _ first <<< "${variants[0]}"
+read -r _ first _ <<< "${variants[0]}"
 source_of() { gh api "repos/TelegramMessenger/gpui/commits/$1" --jq .sha > /dev/null 2>&1 && echo https://github.com/TelegramMessenger/gpui.git || echo https://github.com/lincoln-study/gpui.git; }
 fetch gpui "$(source_of "$first")" "$first"
 printf '\n[patch."https://github.com/TelegramMessenger/gpui"]\ngpui = { path = "%s/gpui/crates/gpui" }\ngpui_platform = { path = "%s/gpui/crates/gpui_platform" }\n' "$here" "$here" >> Loom/Devkit/gpui/Cargo.toml
@@ -27,16 +27,22 @@ if [[ ! -f app/LoomDesktop/LoomDesktop.exe ]]; then
   cp -R Loom/Devkit/desktop/dist/LoomDesktop app/
   rm -f app/LoomDesktop/loom_gpui.dll
 fi
+[[ -d app/dll/base ]] && mv app/dll/base app/dll/1b927f608af5
+: > app/dll/variants.txt
 for line in "${variants[@]}"; do
-  read -r name sha <<< "$line"
-  git -C gpui fetch -q --depth 1 "$(source_of "$sha")" "$sha"
-  git -C gpui checkout -q -f FETCH_HEAD
-  (cd Loom/Devkit/gpui && time cargo rustc --release --lib --crate-type cdylib --features capture)
-  mkdir -p "app/dll/$name"
-  cp target/release/loom_gpui.dll target/release/loom_gpui.pdb "app/dll/$name/"
-  echo "$name $sha" >> app/dll/variants.txt
-  sha256sum "app/dll/$name/loom_gpui.dll"
+  read -r name sha more <<< "$line"
+  place="app/dll/${sha:0:12}"
+  if [[ ! -f "$place/loom_gpui.dll" ]]; then
+    git -C gpui fetch -q --depth 1 "$(source_of "$sha")" "$sha"
+    git -C gpui checkout -q -f FETCH_HEAD
+    (cd Loom/Devkit/gpui && time cargo rustc --release --lib --crate-type cdylib --features capture)
+    mkdir -p "$place"
+    cp target/release/loom_gpui.dll target/release/loom_gpui.pdb "$place/"
+  fi
+  echo "$name ${sha:0:12} $more" >> app/dll/variants.txt
+  sha256sum "$place/loom_gpui.dll"
 done
+cat app/dll/variants.txt
 du -sh app target "$HOME/.cargo/registry" 2>/dev/null || true
 tar cf app.tar app
 mkdir -p state && cp Loom/Devkit/gpui/Cargo.lock state/
