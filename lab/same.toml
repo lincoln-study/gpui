@@ -1,0 +1,8 @@
+[package]
+name = "same"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+memmap2 = "0.9"
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }

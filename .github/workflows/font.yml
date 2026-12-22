@@ -1,0 +1,162 @@
+name: Fonts
+on:
+  push:
+    branches: [font-bench]
+permissions:
+  contents: read
+concurrency:
+  group: fonts-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  BASE: 541d84193bd23586249d798024ff2824422bca38
+  LOOM: 4b64cb585eab73d61596cb03e6b97a18821df3f9
+  FILE: crates/gpui/src/text_system/font_face_info.rs
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y --no-install-recommends build-essential fonts-noto-color-emoji libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: fonts-tests-${{ github.sha }}
+          restore-keys: fonts-tests-
+      - name: New test on the old code
+        run: |
+          cp "$FILE" /tmp/new.rs; cp lab/old_with_new_tests.rs "$FILE"
+          cargo test --locked -p gpui --lib font_face_info > /tmp/old.txt 2>&1 && bad=1 || bad=0
+          grep -E "^test |panicked|^error|test result" /tmp/old.txt; cp /tmp/new.rs "$FILE"
+          grep -q "bitmaps_are_found_without_reading_them ... FAILED" /tmp/old.txt && exit $bad
+      - name: Tests
+        run: cargo test --locked -p gpui --lib 2>&1 | grep -E "font_face|FAILED|panicked|^error|test result"
+      - name: Text system on Linux
+        run: cargo test --locked -p gpui_renderer_wgpu -p gpui_platform --test text_system --lib 2>&1 | grep -E "FAILED|panicked|^error|test result"
+      - name: Style
+        run: |
+          cargo fmt --all -- --check > /tmp/fmt.txt || true
+          if grep -A30 "$FILE:" /tmp/fmt.txt; then exit 1; fi
+          node script/release-notes check
+          cargo clippy --locked -p gpui --release --all-targets --all-features -- --deny warnings
+  emoji:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo timeout 120 apt-get update; sudo timeout 600 apt-get install -y --no-install-recommends fonts-noto-color-emoji libfontconfig-dev pkg-config
+      - name: Same answer for every glyph of real fonts
+        run: |
+          mkdir -p /tmp/same/src && cp lab/same.rs /tmp/same/src/main.rs && cp lab/same.toml /tmp/same/Cargo.toml
+          cp "$FILE" /tmp/same/src/new.rs; cp lab/old_with_new_tests.rs /tmp/same/src/old.rs
+          curl -sfL -o /tmp/cbdt.ttf https://github.com/googlefonts/noto-emoji/raw/main/fonts/NotoColorEmoji.ttf; ls -l /tmp/cbdt.ttf
+          cd /tmp/same && cargo run --release -- /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf /tmp/cbdt.ttf
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: head
+      - name: Source
+        run: |
+          fetch() { git init -q "$1"; git -C "$1" fetch -q --depth 1 "https://github.com/TelegramMessenger/$1.git" "$2"; git -C "$1" checkout -q FETCH_HEAD; }
+          fetch gpui "$BASE"; fetch Loom "$LOOM"
+          git -C gpui diff --stat --no-index "$PWD/gpui/$FILE" "$PWD/head/$FILE" || true
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - uses: actions/cache/restore@v4
+        with: &cache
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Loom/Devkit/gpui/target
+            Loom/Devkit/desktop/.build
+          key: fonts-app-${{ github.sha }}
+          restore-keys: fonts-app-
+      - name: Build both
+        run: |
+          set -eo pipefail
+          d="$PWD/gpui/crates"
+          printf '\n[patch."https://github.com/TelegramMessenger/gpui"]\ngpui = { path = "%s/gpui" }\ngpui_platform = { path = "%s/gpui_platform" }\n' "$d" "$d" >> Loom/Devkit/gpui/Cargo.toml
+          sed -i 's/ --locked / /' Loom/Devkit/desktop/package.sh
+          for kind in base head; do
+            [ $kind = head ] && cp "head/$FILE" "gpui/$FILE"
+            (cd Loom/Devkit/desktop && ./package.sh)
+            mkdir -p out/$kind && cp -a Loom/Devkit/desktop/dist/LoomDesktop out/$kind/
+            sha256sum out/$kind/LoomDesktop/LoomDesktop out/$kind/LoomDesktop/libloom_gpui.so
+          done
+          tar czf app.tar.gz -C out base head
+      - if: always()
+        uses: actions/cache/save@v4
+        with: *cache
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-arm64
+          path: app.tar.gz
+          retention-days: 5
+  duel:
+    needs: build
+    name: duel ${{ matrix.display }} ${{ matrix.scenes }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        display: [x11, wayland]
+        scenes:
+          - chat-fling-live chatlist-live look
+          - emoji-picker-fling chat-emoji-wall sticker-grid-fling
+          - search-typing chat-stream-burst everything-window
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-arm64
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y --no-install-recommends ffmpeg fonts-noto-color-emoji grim imagemagick libegl1 libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers sway xauth xvfb
+          tar xzf app.tar.gz; fc-list | wc -l; fc-list | grep -i emoji
+      - name: Measure
+        env:
+          DISPLAY_KIND: ${{ matrix.display }}
+          SCENES: ${{ matrix.scenes }}
+        run: |
+          status=0; duel=
+          for scene in $SCENES; do
+            if [ "$scene" = look ]; then bash "lab/$DISPLAY_KIND.sh" python3 -I lab/pictures.py || status=1; else duel="$duel $scene"; fi
+          done
+          bash "lab/$DISPLAY_KIND.sh" python3 -I lab/duel.py $duel || status=1
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fonts-${{ matrix.display }}-${{ strategy.job-index }}
+          path: result
+          retention-days: 14

@@ -1,0 +1,19 @@
+title "Emoji"
+
+VStack(spacing: 14, alignment: .leading) {
+    Text("😀 😍 👍 🔥 🎉 ❤️ 🇯🇵 👩‍💻 1️⃣ ☹️").font(size: 40).lineLimit(1)
+    Text("😂 inside a line 👍🏽, ™ © ❤ ☹ 👨‍👩‍👧‍👦 end").font(size: 40).lineLimit(1)
+    Text("🦊🦄🐝🌵🍕🚀🏆🎧📷🗝️").font(size: 40).lineLimit(1)
+    Text("😀 😍 👍 🔥 🎉 ❤️ 🇯🇵 👩‍💻 1️⃣ ☹️").font(size: 17).lineLimit(1)
+    Text("😂 inside a line 👍🏽, ™ © ❤ ☹ 👨‍👩‍👧‍👦 end").font(size: 17).lineLimit(1)
+    Text("🦊🦄🐝🌵🍕🚀🏆🎧📷🗝️").font(size: 17).lineLimit(1)
+    Text("😀 😍 👍 🔥 🎉 ❤️ 🇯🇵 👩‍💻 1️⃣ ☹️").font(size: 28).lineLimit(1)
+    Text("😂 inside a line 👍🏽, ™ © ❤ ☹ 👨‍👩‍👧‍👦 end").font(size: 28).lineLimit(1)
+    Text("🦊🦄🐝🌵🍕🚀🏆🎧📷🗝️").font(size: 28).lineLimit(1)
+    Text("😀 😍 👍 🔥 🎉 ❤️ 🇯🇵 👩‍💻 1️⃣ ☹️").font(size: 13).lineLimit(1)
+    Text("😂 inside a line 👍🏽, ™ © ❤ ☹ 👨‍👩‍👧‍👦 end").font(size: 13).lineLimit(1)
+    Text("🦊🦄🐝🌵🍕🚀🏆🎧📷🗝️").font(size: 13).lineLimit(1)
+    Text("😀 😍 👍 🔥 🎉 ❤️ 🇯🇵 👩‍💻 1️⃣ ☹️").font(size: 64).lineLimit(1)
+    Text("😂 inside a line 👍🏽, ™ © ❤ ☹ 👨‍👩‍👧‍👦 end").font(size: 64).lineLimit(1)
+    Text("🦊🦄🐝🌵🍕🚀🏆🎧📷🗝️").font(size: 64).lineLimit(1)
+}.padding(24)
