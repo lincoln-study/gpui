@@ -1,0 +1,294 @@
+diff --git a/crates/gpui_platform_linux/src/linux/platform.rs b/crates/gpui_platform_linux/src/linux/platform.rs
+index e3a7fdf..f4aede1 100644
+--- a/crates/gpui_platform_linux/src/linux/platform.rs
++++ b/crates/gpui_platform_linux/src/linux/platform.rs
+@@ -315,9 +315,26 @@ struct StartupEnvironment {
+     wayland_socket: Option<std::os::unix::net::UnixStream>,
+ }
+ 
++/// Sets or removes a variable in this process's environment, which programs that we launch
++/// inherit.
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(crate) fn change_environment(name: &str, value: Option<&str>) {
++    // SAFETY: `LinuxPlatform::new` calls this before it starts any threads.
++    unsafe {
++        match value {
++            Some(value) => std::env::set_var(name, value),
++            None => std::env::remove_var(name),
++        }
++    }
++}
++
+ impl LinuxPlatform {
+     /// Creates the platform, headless until `run` connects it in its initial mode.
+     pub(crate) fn new(allowed_modes: WindowingModes) -> Self {
++        #[cfg(any(feature = "wayland", feature = "x11"))]
++        if let Some((name, value)) = gpui_renderer_wgpu::vulkan_driver_filter() {
++            change_environment(name, Some(value));
++        }
+         let startup = StartupEnvironment {
+             #[cfg(feature = "wayland")]
+             activation_token: crate::linux::take_startup_activation_token_from_environment(),
+diff --git a/crates/gpui_platform_linux/src/linux/platform/display_tests.rs b/crates/gpui_platform_linux/src/linux/platform/display_tests.rs
+index 093e588..a45830f 100644
+--- a/crates/gpui_platform_linux/src/linux/platform/display_tests.rs
++++ b/crates/gpui_platform_linux/src/linux/platform/display_tests.rs
+@@ -11,12 +11,21 @@ use gpui::{
+     WindowingModes, div, point, prelude::*, px,
+ };
+ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+-use std::{cell::Cell, rc::Rc, time::Duration};
++use std::{
++    cell::{Cell, RefCell},
++    collections::BTreeSet,
++    rc::Rc,
++    time::Duration,
++};
+ 
+ mod compose;
+ #[cfg(feature = "x11")]
+ mod file_drop;
+ 
++thread_local! {
++    static NEEDLESS_DRIVERS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
++}
++
+ #[test]
+ #[ignore = "requires a private display and input devices"]
+ fn isolated_display_input_and_clipboard() {
+@@ -29,6 +38,9 @@ fn isolated_display_input_and_clipboard() {
+             }
+         })
+     });
++    // Not checked in the app, because a panic there can crash in the Wayland teardown.
++    let drivers = NEEDLESS_DRIVERS.take();
++    assert!(drivers.is_empty(), "loaded {drivers:?} without a GPU");
+ }
+ 
+ async fn exercise_display(cx: &mut AsyncApp) {
+@@ -52,6 +64,7 @@ async fn exercise_display(cx: &mut AsyncApp) {
+         copy: None,
+     })
+     .await;
++    NEEDLESS_DRIVERS.set(gpu_drivers_without_a_gpu());
+     let image = Image::from_bytes(ImageFormat::PNG, PNG.to_vec());
+     let mixed = ClipboardItem {
+         entries: vec![image.clone().into(), TEXT.to_owned().into()],
+@@ -100,6 +113,30 @@ async fn exercise_display(cx: &mut AsyncApp) {
+     compose::check(cx).await;
+ }
+ 
++/// Mesa's Vulkan drivers for GPUs that are loaded although this machine has no GPU.
++fn gpu_drivers_without_a_gpu() -> BTreeSet<String> {
++    let mut nodes = std::fs::read_dir("/sys/class/drm")
++        .into_iter()
++        .flatten()
++        .flatten();
++    let has_gpu = std::path::Path::new("/dev/dxg").exists()
++        || nodes.any(|node| node.file_name().to_string_lossy().starts_with("renderD"));
++    // Other systems don't have this file.
++    let mapped = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
++    let files = mapped.lines().filter_map(|line| line.rsplit('/').next());
++    // Vulkan loaders before 1.3.234, such as the one of Ubuntu 22.04, can't skip drivers.
++    let loader = files
++        .clone()
++        .find_map(|file| file.strip_prefix("libvulkan.so.1.3.")?.parse::<u32>().ok());
++    if has_gpu || loader.is_some_and(|version| version < 234) {
++        return BTreeSet::new();
++    }
++    files
++        .filter(|file| file.starts_with("libvulkan_") && !file.starts_with("libvulkan_lvp"))
++        .map(str::to_owned)
++        .collect()
++}
++
+ #[cfg(feature = "x11")]
+ fn check_input_region(handle: WindowHandle<Probe>, cx: &mut AsyncApp) {
+     use x11rb::protocol::shape;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 4260b41..f8db735 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -211,8 +211,7 @@ pub(crate) fn take_startup_activation_token_from_environment() -> Option<String>
+         .ok()
+         .filter(|token| !token.is_empty());
+     // Per the xdg-activation spec, so that programs we launch don't inherit the token.
+-    // SAFETY: `LinuxPlatform::new` calls this before it starts any threads.
+-    unsafe { std::env::remove_var(XDG_ACTIVATION_TOKEN_ENV_VAR) };
++    crate::linux::change_environment(XDG_ACTIVATION_TOKEN_ENV_VAR, None);
+     token
+ }
+ 
+@@ -221,8 +220,7 @@ pub(crate) fn take_wayland_socket_from_environment() -> Option<UnixStream> {
+     const WAYLAND_SOCKET_ENV_VAR: &str = "WAYLAND_SOCKET";
+     let value = std::env::var_os(WAYLAND_SOCKET_ENV_VAR)?;
+     // Removed so that programs we launch don't inherit it, as libwayland does.
+-    // SAFETY: `LinuxPlatform::new` calls this before it starts any threads.
+-    unsafe { std::env::remove_var(WAYLAND_SOCKET_ENV_VAR) };
++    crate::linux::change_environment(WAYLAND_SOCKET_ENV_VAR, None);
+     let Some(fd) = value
+         .to_str()
+         .and_then(|value| value.parse::<RawFd>().ok())
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_context.rs b/crates/gpui_renderer_wgpu/src/wgpu_context.rs
+index eeebcec..012eeb8 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_context.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_context.rs
+@@ -5,6 +5,8 @@ use anyhow::Context as _;
+ #[cfg(not(target_family = "wasm"))]
+ use gpui_util::ResultExt;
+ use parking_lot::Mutex;
++#[cfg(not(target_family = "wasm"))]
++use std::path::Path;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use wgpu::TextureFormat;
+@@ -927,6 +929,85 @@ fn headless_vulkan_precedes_gl(info: &wgpu::AdapterInfo) -> bool {
+     )
+ }
+ 
++/// An environment variable, and the value of it that keeps the Vulkan loader from loading
++/// Mesa's drivers for GPUs on a machine without one. The loader loads every driver that is
++/// installed, and keeps all of them for as long as the instance exists.
++///
++/// `None` when the machine may have a GPU, or when the environment already chooses drivers.
++/// Programs that inherit the variable run on the same machine, so they need those drivers as
++/// little.
++#[cfg(not(target_family = "wasm"))]
++pub fn vulkan_driver_filter() -> Option<(&'static str, &'static str)> {
++    driver_filter(Path::new("/"), |name| std::env::var_os(name).is_some())
++}
++
++#[cfg(not(target_family = "wasm"))]
++fn driver_filter(
++    root: &Path,
++    is_set: impl Fn(&str) -> bool,
++) -> Option<(&'static str, &'static str)> {
++    const FILTER: &str = "VK_LOADER_DRIVERS_DISABLE";
++    const CHOICES: [&str; 5] = [
++        FILTER,
++        "VK_LOADER_DRIVERS_SELECT",
++        "VK_DRIVER_FILES",
++        "VK_ICD_FILENAMES",
++        "VK_ADD_DRIVER_FILES",
++    ];
++    // The manifests of the drivers that can't do without a device that `may_have_gpu` looks
++    // for. NVIDIA's driver isn't one of them, because it can create its device files itself.
++    // The loader reads no more than 16 patterns.
++    const DRIVERS: &str = "asahi_icd*,broadcom_icd*,dzn_icd*,freedreno_icd*,\
++        gfxstream_vk_icd*,intel_hasvk_icd*,intel_icd*,nouveau_icd*,panfrost_icd*,\
++        powervr_mesa_icd*,radeon_icd*,virtio_icd*";
++    let is_chosen = CHOICES.iter().any(|name| is_set(name));
++    (!is_chosen && !may_have_gpu(root)).then_some((FILTER, DRIVERS))
++}
++
++/// Whether the machine with the root directory `root` may have a GPU.
++///
++/// The drivers in the Linux kernel create a DRM render node for every GPU. Drivers that
++/// vendors ship themselves, and the one for GPUs of a Windows host, create other devices.
++#[cfg(not(target_family = "wasm"))]
++fn may_have_gpu(root: &Path) -> bool {
++    const OTHER_DEVICES: [&str; 7] = [
++        "nvidiactl",
++        "nvmap",
++        "dxg",
++        "mali0",
++        "kgsl-3d0",
++        "pvrsrvkm",
++        "galcore",
++    ];
++    let devices = root.join("dev");
++    if !cfg!(target_os = "linux") || OTHER_DEVICES.iter().any(|name| devices.join(name).exists()) {
++        return true;
++    }
++    // A sandbox can hide either directory.
++    let nodes = ["dev/dri", "sys/class/drm"].map(|directory| root.join(directory).read_dir());
++    nodes.into_iter().any(|nodes| match nodes {
++        Ok(nodes) => nodes.flatten().any(|node| {
++            let name = node.file_name();
++            name.to_string_lossy().starts_with("renderD")
++                && !is_virtio_without_3d(&root.join("sys/class/drm").join(name).join("device"))
++        }),
++        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
++    })
++}
++
++/// Whether `device` holds the virtio GPU of a virtual machine whose host doesn't render for
++/// it. Such a GPU has a render node all the same.
++#[cfg(not(target_family = "wasm"))]
++fn is_virtio_without_3d(device: &Path) -> bool {
++    let mut children = device.read_dir().into_iter().flatten().flatten();
++    children.any(|child| {
++        let is_virtio = child.file_name().to_string_lossy().starts_with("virtio");
++        // One digit for each feature bit. The first one is `VIRTIO_GPU_F_VIRGL`.
++        let features = std::fs::read_to_string(child.path().join("features"));
++        is_virtio && features.is_ok_and(|features| features.starts_with('0'))
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{
+@@ -1044,6 +1125,63 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn a_gpu_shows_in_the_device_files() {
++        let root = std::env::temp_dir().join(format!("gpui-may-have-gpu-{}", std::process::id()));
++        let check = |files: &[(&str, &str)]| {
++            for (path, content) in files {
++                let path = root.join(path);
++                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++                std::fs::write(path, content).unwrap();
++            }
++            let found = super::may_have_gpu(&root);
++            std::fs::remove_dir_all(&root).unwrap();
++            found
++        };
++        let card = ("dev/dri/card0", "");
++        let render = ("dev/dri/renderD128", "");
++        let other_render = ("dev/dri/renderD129", "");
++        let hidden_render = ("sys/class/drm/renderD128/dev", "226:128\n");
++        let virtio = "sys/class/drm/renderD128/device/virtio2/features";
++
++        assert!(!check(&[("dev/null", "")]));
++        assert!(!check(&[card, ("sys/class/drm/card0/dev", "226:0\n")]));
++        assert!(check(&[card, render]));
++        assert!(check(&[hidden_render]));
++        assert!(check(&[("dev/nvidiactl", "")]));
++        assert!(check(&[("dev/dxg", "")]));
++
++        assert!(!check(&[card, render, (virtio, "0100000000\n")]));
++        assert!(check(&[card, render, (virtio, "1100000000\n")]));
++        assert!(check(&[render, other_render, (virtio, "0100000000\n")]));
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn gpu_drivers_are_skipped_without_a_gpu() {
++        let root = std::env::temp_dir().join(format!("gpui-driver-filter-{}", std::process::id()));
++        let (_, drivers) = super::driver_filter(&root, |_| false).unwrap();
++        assert!(drivers.split(',').count() <= 16);
++        let is_skipped = |manifest: &str| {
++            let mut prefixes = drivers.split(',').map(|driver| driver.strip_suffix('*').unwrap());
++            prefixes.any(|prefix| manifest.starts_with(prefix))
++        };
++        assert!(is_skipped("radeon_icd.json"));
++        assert!(is_skipped("intel_hasvk_icd.x86_64.json"));
++        assert!(!is_skipped("lvp_icd.json"));
++        assert!(!is_skipped("vk_swiftshader_icd.json"));
++        assert!(!is_skipped("nvidia_icd.json"));
++
++        for choice in ["VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES"] {
++            assert_eq!(super::driver_filter(&root, |name| name == choice), None);
++        }
++        std::fs::create_dir_all(root.join("dev/dri/renderD128")).unwrap();
++        let with_gpu = super::driver_filter(&root, |_| false);
++        std::fs::remove_dir_all(&root).unwrap();
++        assert_eq!(with_gpu, None);
++    }
++
+     #[test]
+     fn test_parse_device_id() {
+         assert!(parse_pci_id("0xABCD").is_ok());
