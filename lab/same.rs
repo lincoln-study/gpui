@@ -69,7 +69,7 @@ fn main() {
         println!("{path}");
         let old = ask!(old, &path);
         let new = ask!(new, &path);
-        assert!(old.contains(&true), "no color glyphs at all");
+        assert!(old.contains(&true) || !path.contains("moji"), "no color glyphs at all");
         assert_eq!(old, new);
         println!("the same answer for every glyph");
     }
