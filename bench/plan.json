@@ -1,24 +1,24 @@
 {
   "systems": [
-    "x64"
+    "arm"
   ],
   "libs": {
-    "base": "5b6c9ef1adc82e016c47acb8d2a0cc9db48e69a0",
-    "final": "6ba5b6054874c4ff9f1a86366d93e70407b8e6a8"
+    "base": "20b00899baee365f48aa4fad948b957145f14ba6",
+    "final": "14ef3667e72b7fabf3e89e177da15325f1943e40"
   },
   "jobs": [
     {
-      "name": "rich",
+      "name": "now",
       "script": "compare",
       "args": [
-        "8",
+        "4",
         "base,final"
       ],
-      "scenes": "chat-rich-text chat-rich-text chat-rich-text chat-rich-text chat-rich-text",
+      "scenes": "chat-stream-burst media-grid-fling voice-playback window-resize chat-albums-loading chat-fling-live",
       "displays": [
         "x11"
       ],
-      "split": 5
+      "split": 1
     }
   ]
 }
