@@ -1,22 +1,24 @@
 {
   "systems": [
-    "arm"
+    "x64"
   ],
   "libs": {
-    "first": "3b4fedf8e40270f3db850be4445c8444e4c97a6e"
+    "base": "5b6c9ef1adc82e016c47acb8d2a0cc9db48e69a0",
+    "final": "6ba5b6054874c4ff9f1a86366d93e70407b8e6a8"
   },
   "jobs": [
     {
-      "name": "first",
-      "script": "first_use",
+      "name": "rich",
+      "script": "compare",
       "args": [
-        "first"
+        "8",
+        "base,final"
       ],
-      "scenes": "all",
+      "scenes": "chat-rich-text chat-rich-text chat-rich-text chat-rich-text chat-rich-text",
       "displays": [
         "x11"
       ],
-      "split": 2
+      "split": 5
     }
   ]
 }
