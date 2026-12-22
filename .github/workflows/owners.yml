@@ -1,0 +1,42 @@
+name: Owners
+on:
+  push:
+    branches: [sym-b]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  owners:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-x64
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: lib-x64-base
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y --no-install-recommends ffmpeg heaptrack libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers ubuntu-dbgsym-keyring xauth xvfb
+          printf 'deb http://ddebs.ubuntu.com noble main restricted universe multiverse\ndeb http://ddebs.ubuntu.com noble-updates main restricted universe multiverse\n' | sudo tee /etc/apt/sources.list.d/ddebs.list
+          sudo timeout 300 apt-get update || true
+          sudo timeout 900 apt-get install -y --no-install-recommends mesa-vulkan-drivers-dbgsym libvulkan1-dbgsym || true
+          dpkg -l | grep -E "mesa-vulkan|dbgsym" || true
+          mkdir app && tar xzf app.tar.gz -C app && cp base.so app/LoomDesktop/libloom_gpui.so
+      - run: bash lab/x11.sh python3 -I lab/owners.py voice-playback
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owners
+          path: result
+          retention-days: 7
