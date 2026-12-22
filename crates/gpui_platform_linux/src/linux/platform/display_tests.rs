@@ -31,6 +31,18 @@ fn isolated_display_input_and_clipboard() {
     });
 }
 
+#[cfg(feature = "wayland")]
+#[test]
+#[ignore = "started by check_start_without_a_keymap"]
+fn window_activates_without_a_keymap() {
+    run_app(Rc::new(LinuxPlatform::new(WindowingModes::all())), |cx| {
+        Box::pin(async move {
+            let handle = open_window(cx, point(px(440.), px(40.)), |_| gpui::EmptyView).await;
+            wait_until_active(handle, cx).await;
+        })
+    });
+}
+
 async fn exercise_display(cx: &mut AsyncApp) {
     // Neither --ignored nor the window manager opt-in authorizes global input.
     let compositor = cx.update(|cx| cx.compositor_name());
@@ -52,6 +64,10 @@ async fn exercise_display(cx: &mut AsyncApp) {
         copy: None,
     })
     .await;
+    #[cfg(feature = "wayland")]
+    if compositor == "Wayland" {
+        check_start_without_a_keymap(handle, &mut received, cx).await;
+    }
     let image = Image::from_bytes(ImageFormat::PNG, PNG.to_vec());
     let mixed = ClipboardItem {
         entries: vec![image.clone().into(), TEXT.to_owned().into()],
@@ -96,6 +112,40 @@ async fn exercise_display(cx: &mut AsyncApp) {
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
     compose::check(cx).await;
+}
+
+// Sway sends no keymap to a client that connects after the active keyboard went away.
+#[cfg(feature = "wayland")]
+async fn check_start_without_a_keymap(
+    handle: WindowHandle<Probe>,
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    cx: &mut AsyncApp,
+) {
+    // The seat only offers a keyboard while another one is left.
+    let _idle_keyboard = Command::new("wtype")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_until_active(handle, cx).await;
+    // Typing makes this keyboard the active one until wtype exits.
+    press_keys(handle, &["F8"], cx).await;
+    assert_eq!(events.next().await, Some(Event::Down("f8".into(), false)));
+    assert_eq!(events.next().await, Some(Event::Up("f8".into())));
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["window_activates_without_a_keymap", "--ignored", "--nocapture"])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[cfg(feature = "x11")]
@@ -676,25 +726,7 @@ async fn press_keys<V: gpui::Render + 'static>(
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let (send, focused) = futures::channel::oneshot::channel();
-        let subscription = handle
-            .update(cx, |_, window, cx| {
-                if window.is_window_active() {
-                    return None;
-                }
-                let mut send = Some(send);
-                Some(cx.observe_window_activation(window, move |_, window, _| {
-                    if window.is_window_active()
-                        && let Some(send) = send.take()
-                    {
-                        let _ = send.send(());
-                    }
-                }))
-            })
-            .unwrap();
-        if let Some(_subscription) = subscription {
-            focused.await.unwrap();
-        }
+        wait_until_active(handle, cx).await;
         drop(keyboard.stdin.take());
         keyboard.status().await
     } else {
@@ -705,6 +737,28 @@ async fn press_keys<V: gpui::Render + 'static>(
             .await
     };
     assert!(status.unwrap().success());
+}
+
+async fn wait_until_active<V: gpui::Render + 'static>(handle: WindowHandle<V>, cx: &mut AsyncApp) {
+    let (send, focused) = oneshot::channel();
+    let subscription = handle
+        .update(cx, |_, window, cx| {
+            if window.is_window_active() {
+                return None;
+            }
+            let mut send = Some(send);
+            Some(cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active()
+                    && let Some(send) = send.take()
+                {
+                    let _ = send.send(());
+                }
+            }))
+        })
+        .unwrap();
+    if let Some(_subscription) = subscription {
+        focused.await.unwrap();
+    }
 }
 
 fn check_selection(cx: &AsyncApp) {
