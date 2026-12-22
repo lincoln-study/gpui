@@ -1,0 +1,60 @@
+name: Windows check
+on:
+  push:
+    branches: [win-c]
+permissions:
+  contents: read
+concurrency:
+  group: win-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  GPUI_TEST_WINDOW_MANAGER: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: lab
+      - name: Sources
+        run: |
+          read -r head base packages < lab/check.txt
+          git init -q gpui && cd gpui
+          git fetch -q --depth 1 https://github.com/lincoln-study/gpui.git "$head" && git checkout -q FETCH_HEAD
+          git fetch -q --depth 1 https://github.com/TelegramMessenger/gpui.git "$base"
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          echo "PACKAGES=$packages" >> "$GITHUB_ENV"
+          git log -1 --format='%H %an <%ae>%n%B'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            gpui/target
+          key: win-check-${{ github.sha }}
+          restore-keys: win-check-
+      - name: Style
+        working-directory: gpui
+        run: |
+          files=$(git diff --name-only --diff-filter=d "$BASE" HEAD | grep '\.rs$')
+          cargo fmt --all -- --check > ../fmt.txt || true
+          sed -i 's|\\|/|g' ../fmt.txt
+          for f in $files; do if grep -q "$f:" ../fmt.txt; then grep -A60 "$f:" ../fmt.txt; bad=1; fi; done
+          node script/release-notes check && echo "release note ok"
+          if test -n "${bad:-}"; then exit 1; fi; echo "our files are formatted"
+      - name: Lint
+        if: ${{ !cancelled() }}
+        working-directory: gpui
+        run: cargo clippy --locked $PACKAGES --all-targets --all-features -- --deny warnings --allow clippy::redundant_clone
+      - name: Test
+        if: ${{ !cancelled() }}
+        working-directory: gpui
+        run: cargo test --locked $PACKAGES --all-features --no-fail-fast
