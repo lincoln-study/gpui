@@ -113,6 +113,10 @@ impl Damage {
         }
     }
 
+    pub(crate) fn area(&self) -> i64 {
+        self.regions().iter().map(|region| region.area()).sum()
+    }
+
     /// Only pay for the extra depth clear if it can save at least half the pixels.
     pub(crate) fn sparse_regions(&self) -> Option<&[Region]> {
         let regions = self.regions();
@@ -305,6 +309,62 @@ fn painted_in_order(scene: &Scene) -> Vec<Painted> {
         }
     }
     painted
+}
+
+/// Fills `touched` with the primitives of `scene` that can paint inside `regions`, in order.
+pub(crate) fn copy_touched(scene: &Scene, regions: &[Region], touched: &mut Scene) {
+    fn copy<T: Clone>(from: &[T], to: &mut Vec<T>, is_touched: impl Fn(&T) -> bool) {
+        to.extend(
+            from.iter()
+                .filter(|primitive| is_touched(primitive))
+                .cloned(),
+        );
+    }
+    let touches = |painted: Region| {
+        regions
+            .iter()
+            .any(|region| !painted.intersect(*region).is_empty())
+    };
+    touched.clear();
+    copy(&scene.shadows, &mut touched.shadows, |shadow| {
+        touches(Region::painted(&shadow.bounds, &shadow.content_mask))
+    });
+    copy(&scene.quads, &mut touched.quads, |quad| {
+        touches(Region::painted(&quad.bounds, &quad.content_mask))
+    });
+    copy(&scene.paths, &mut touched.paths, |path| {
+        touches(Region::painted(&path.bounds(), path.content_mask()))
+    });
+    copy(&scene.underlines, &mut touched.underlines, |underline| {
+        touches(Region::painted(&underline.bounds, &underline.content_mask))
+    });
+    copy(
+        &scene.monochrome_sprites,
+        &mut touched.monochrome_sprites,
+        |sprite| {
+            touches(sprite_region(
+                &sprite.bounds,
+                &sprite.content_mask,
+                &sprite.transformation,
+            ))
+        },
+    );
+    copy(
+        &scene.subpixel_sprites,
+        &mut touched.subpixel_sprites,
+        |sprite| {
+            touches(sprite_region(
+                &sprite.bounds,
+                &sprite.content_mask,
+                &sprite.transformation,
+            ))
+        },
+    );
+    copy(
+        &scene.polychrome_sprites,
+        &mut touched.polychrome_sprites,
+        |sprite| touches(Region::painted(&sprite.bounds, &sprite.content_mask)),
+    );
 }
 
 /// A transformed sprite can land anywhere in its mask.

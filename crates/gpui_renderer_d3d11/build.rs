@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SHADER_MODULES: [&str; 9] = [
+const SHADER_MODULES: [&str; 17] = [
     "quad",
     "opaque_quad",
     "opaque_gradient",
@@ -15,6 +15,14 @@ const SHADER_MODULES: [&str; 9] = [
     "monochrome_sprite",
     "subpixel_sprite",
     "polychrome_sprite",
+    "mono_level",
+    "mono_load",
+    "mono_skip",
+    "mono_flat",
+    "sub_level",
+    "sub_load",
+    "sub_skip",
+    "sub_flat",
 ];
 
 /// Pairs of (entry point suffix, compiled file suffix).

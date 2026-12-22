@@ -7,6 +7,7 @@ mod directx_devices;
 mod directx_renderer;
 #[cfg(any(test, feature = "headless-renderer"))]
 mod headless;
+pub mod lab;
 
 use std::sync::{
     Arc,

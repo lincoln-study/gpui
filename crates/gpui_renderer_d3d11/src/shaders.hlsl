@@ -1639,3 +1639,123 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+// Lab variants of the text shaders.
+
+struct LabTextInput {
+    float4 position: SV_Position;
+    float2 texel: POSITION;
+    nointerpolation float4 color: COLOR;
+};
+
+LabTextInput lab_text(uint vertex_id, uint instance_id) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    MonochromeSprite sprite = mono_sprites[batch_start_index + instance_id];
+    ClippedVertex vertex = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
+    LabTextInput output;
+    output.position = to_device_position_impl(vertex.position);
+    output.texel = float2(sprite.tile.bounds.origin) + vertex.unit_vertex * float2(sprite.tile.bounds.size);
+    output.color = hsla_to_rgba(sprite.color);
+    return output;
+}
+
+MonochromeSpriteFragmentInput mono_level_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return monochrome_sprite_vertex(vertex_id, instance_id);
+}
+
+MonochromeSpriteFragmentInput sub_level_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return monochrome_sprite_vertex(vertex_id, instance_id);
+}
+
+LabTextInput mono_load_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return lab_text(vertex_id, instance_id);
+}
+
+LabTextInput mono_skip_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return lab_text(vertex_id, instance_id);
+}
+
+LabTextInput mono_flat_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return lab_text(vertex_id, instance_id);
+}
+
+LabTextInput sub_load_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return lab_text(vertex_id, instance_id);
+}
+
+LabTextInput sub_skip_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return lab_text(vertex_id, instance_id);
+}
+
+LabTextInput sub_flat_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return lab_text(vertex_id, instance_id);
+}
+
+float4 lab_mono(float coverage, float4 color) {
+    float alpha = apply_contrast_and_gamma_correction(coverage, color.rgb, grayscale_enhanced_contrast, gamma_ratios);
+    return float4(color.rgb, color.a * alpha);
+}
+
+SubpixelSpriteFragmentOutput lab_sub(float3 coverage, float4 color) {
+    if (is_bgr) {
+        coverage = coverage.bgr;
+    }
+    float3 alpha = apply_contrast_and_gamma_correction3(coverage, color.rgb, subpixel_enhanced_contrast, gamma_ratios);
+    SubpixelSpriteFragmentOutput output;
+    output.foreground = float4(color.rgb, 1.0f);
+    output.alpha = float4(color.a * alpha, 1.0f);
+    return output;
+}
+
+float4 mono_level_fragment(MonochromeSpriteFragmentInput input): SV_Target {
+    float2 tile_position = clamp(
+        input.tile_position, input.tile_texel_centers.xy, input.tile_texel_centers.zw);
+    return lab_mono(t_sprite.SampleLevel(s_sprite, tile_position, 0.0).r, input.color);
+}
+
+SubpixelSpriteFragmentOutput sub_level_fragment(MonochromeSpriteFragmentInput input) {
+    float2 tile_position = clamp(
+        input.tile_position, input.tile_texel_centers.xy, input.tile_texel_centers.zw);
+    return lab_sub(t_sprite.SampleLevel(s_sprite, tile_position, 0.0).rgb, input.color);
+}
+
+float4 mono_load_fragment(LabTextInput input): SV_Target {
+    return lab_mono(t_sprite.Load(int3(int2(input.texel), 0)).r, input.color);
+}
+
+SubpixelSpriteFragmentOutput sub_load_fragment(LabTextInput input) {
+    return lab_sub(t_sprite.Load(int3(int2(input.texel), 0)).rgb, input.color);
+}
+
+float4 mono_skip_fragment(LabTextInput input): SV_Target {
+    float coverage = t_sprite.Load(int3(int2(input.texel), 0)).r;
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+    [branch]
+    if (coverage > 0.0) {
+        color = lab_mono(coverage, input.color);
+    }
+    return color;
+}
+
+SubpixelSpriteFragmentOutput sub_skip_fragment(LabTextInput input) {
+    float3 coverage = t_sprite.Load(int3(int2(input.texel), 0)).rgb;
+    SubpixelSpriteFragmentOutput output;
+    output.foreground = float4(0.0, 0.0, 0.0, 1.0);
+    output.alpha = float4(0.0, 0.0, 0.0, 1.0);
+    [branch]
+    if (any(coverage > 0.0)) {
+        output = lab_sub(coverage, input.color);
+    }
+    return output;
+}
+
+float4 mono_flat_fragment(LabTextInput input): SV_Target {
+    return float4(input.color.rgb, 0.0);
+}
+
+SubpixelSpriteFragmentOutput sub_flat_fragment(LabTextInput input) {
+    SubpixelSpriteFragmentOutput output;
+    output.foreground = float4(input.color.rgb, 1.0);
+    output.alpha = float4(0.0, 0.0, 0.0, 1.0);
+    return output;
+}
