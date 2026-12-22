@@ -142,7 +142,32 @@ async fn field(
     (handle, received)
 }
 
+// A dead key that doesn't combine with the one before it waits for the next key too.
+async fn check_uncombined_dead_keys(cx: &mut AsyncApp) {
+    let (handle, mut edits) = field(cx).await;
+    press_keys(handle, &["dead_acute", "dead_grave", "x"], cx).await;
+    let mark = |text: &str| Edit::Mark {
+        replacement: None,
+        text: text.into(),
+        selection: None,
+    };
+    let commit = |text: &str| Edit::Commit(None, text.into());
+    for expected in [
+        mark("´"),
+        commit("´"),
+        mark("`"),
+        commit("`"),
+        commit("x"),
+    ] {
+        assert_eq!(edits.next().await, Some(expected));
+    }
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
 pub(super) async fn check(cx: &mut AsyncApp) {
+    check_uncombined_dead_keys(cx).await;
     let (handle, mut edits) = field(cx).await;
     press_keys(handle, &["dead_acute", "e"], cx).await;
     {

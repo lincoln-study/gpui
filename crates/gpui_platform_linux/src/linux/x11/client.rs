@@ -1433,11 +1433,13 @@ impl X11Client {
                             }
                             xkbc::Status::Cancelled => {
                                 let pre_edit = state.pre_edit_text.take();
+                                let new_pre_edit = keystroke_underlying_dead_key(keysym);
+                                state.pre_edit_text = new_pre_edit.clone();
                                 drop(state);
                                 if let Some(pre_edit) = pre_edit {
                                     window.handle_ime(ImeInput::InsertText(pre_edit));
                                 }
-                                if let Some(current_key) = keystroke_underlying_dead_key(keysym) {
+                                if let Some(current_key) = new_pre_edit {
                                     window.handle_ime(ImeInput::SetMarkedText(current_key, None));
                                 }
                                 state = self.0.borrow_mut();
