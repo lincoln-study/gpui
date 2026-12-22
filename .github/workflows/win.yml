@@ -1,0 +1,90 @@
+name: Win
+on:
+  push:
+    branches: [win-a]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: win-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  GH_TOKEN: ${{ github.token }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    name: build ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Look for an earlier build
+        id: old
+        run: bash lab/old.sh ${{ matrix.arch }}
+      - uses: compnerd/gha-setup-swift@main
+        if: steps.old.outputs.app != 'yes'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+          build_arch: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
+      - name: Build
+        run: bash lab/build.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.arch }}
+          path: app.tar
+          compression-level: 4
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: state-${{ matrix.arch }}
+          path: state.tar
+          compression-level: 3
+          retention-days: 7
+  facts:
+    needs: build
+    name: facts ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-${{ matrix.arch }}
+      - run: tar xf app.tar && ls -la app app/*
+      - name: Machine
+        run: python -I lab/machine.py
+      - name: Scenes
+        run: python -I lab/facts.py
+      - name: Memory
+        if: always()
+        run: python -I lab/memory.py
+      - name: Profile
+        if: always()
+        timeout-minutes: 35
+        run: python -I lab/profile.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: facts-${{ matrix.arch }}
+          path: result
+          retention-days: 14
