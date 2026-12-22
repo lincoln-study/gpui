@@ -57,4 +57,4 @@ jobs:
       - name: Test
         if: ${{ !cancelled() }}
         working-directory: gpui
-        run: cargo test --locked $PACKAGES --all-features --no-fail-fast
+        run: cargo test --locked $PACKAGES --all-features --no-fail-fast -- --test-threads=1
