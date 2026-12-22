@@ -309,6 +309,9 @@ mod tests {
     use gpui::{
         AtlasKey, AtlasTile, Bounds, ContentMask, Corners, PlatformHeadlessRenderer, ScaledPixels,
     };
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS, D3D11_QUERY_DESC, D3D11_QUERY_PIPELINE_STATISTICS,
+    };
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     use windows::core::{GUID, IUnknown, Interface};
 
@@ -716,6 +719,68 @@ mod tests {
         assert!(
             partial == expected,
             "unexpected pixels after redrawing two distant corners"
+        );
+        Ok(())
+    }
+
+    /// How many vertices the vertex shaders placed for `draw`.
+    fn placed_vertices(devices: &DirectXDevices, draw: impl FnOnce() -> Result<()>) -> Result<u64> {
+        let context = &devices.device_context;
+        let desc = D3D11_QUERY_DESC {
+            Query: D3D11_QUERY_PIPELINE_STATISTICS,
+            MiscFlags: 0,
+        };
+        let mut query = None;
+        // SAFETY: `desc` is a valid query description, and the call writes the query to `query`.
+        unsafe { devices.device.CreateQuery(&desc, Some(&mut query))? };
+        let query = query.context("creating a query")?;
+        // SAFETY: the query belongs to this context's device, and `End` follows below.
+        unsafe { context.Begin(&query) };
+        let drawn = draw();
+        // SAFETY: `Begin` started this query.
+        unsafe { context.End(&query) };
+        drawn?;
+        let mut statistics = D3D11_QUERY_DATA_PIPELINE_STATISTICS::default();
+        // The result stays zero until the frame is finished.
+        while statistics.VSInvocations == 0 {
+            // SAFETY: `statistics` is the result type of this query and outlives the call.
+            unsafe {
+                context.GetData(
+                    &query,
+                    Some((&raw mut statistics).cast()),
+                    size_of_val(&statistics) as u32,
+                    0,
+                )?;
+            }
+            std::thread::yield_now();
+        }
+        Ok(statistics.VSInvocations)
+    }
+
+    #[test]
+    fn a_small_change_places_only_what_it_touches() -> Result<()> {
+        let devices = DirectXDevices::new()?;
+        let mut renderer =
+            D3D11Renderer::new_offscreen(&devices, headless_font_rendering_params())?;
+        renderer.try_resize(device_size(640, 480))?;
+        let mut cards = Vec::<gpui::Primitive>::new();
+        for row in 0..10 {
+            for column in 0..20 {
+                let (x, y) = (40.0 + column as f32 * 30.0, 40.0 + row as f32 * 40.0);
+                cards.push(solid_quad(x, y, 20.0, 20.0, gpui::green()).into());
+            }
+        }
+        let mut place = |color| {
+            let mut primitives = cards.clone();
+            primitives.push(solid_quad(4.0, 4.0, 20.0, 20.0, color).into());
+            let scene = scene(&primitives);
+            placed_vertices(&devices, || renderer.render_changes(&scene, CLEAR_COLOR, 1))
+        };
+        let everything = place(gpui::red())?;
+        let change = place(gpui::blue())?;
+        assert!(
+            change * 100 < everything,
+            "{change} of {everything} vertices were placed for one of 201 quads"
         );
         Ok(())
     }

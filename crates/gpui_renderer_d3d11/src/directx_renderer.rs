@@ -1,4 +1,5 @@
 use std::{
+    mem,
     ops::Range,
     rc::Rc,
     slice,
@@ -124,6 +125,9 @@ pub struct D3D11Renderer {
     skip_draws: bool,
 
     damage: FrameDamage,
+    /// The primitives that paint inside the damage of the frame being drawn. Kept empty between
+    /// frames, only for its buffers.
+    touched: Scene,
 
     /// Declared last because dropping it flushes the context, which has to happen
     /// after the fields above release their resources.
@@ -344,6 +348,7 @@ impl D3D11Renderer {
             height: 1,
             skip_draws: false,
             damage: FrameDamage::default(),
+            touched: Scene::default(),
         })
     }
 
@@ -648,7 +653,13 @@ impl D3D11Renderer {
         if damage.bounds.is_empty() {
             return Ok(());
         }
-        let result = self.render_region(scene, clear_color, Some(&damage));
+        // The scissor would discard the rest of the scene too, but only after the vertex shader
+        // has placed all of it.
+        let mut touched = mem::take(&mut self.touched);
+        damage.copy_touched(scene, &mut touched);
+        let result = self.render_region(&touched, clear_color, Some(&damage));
+        touched.clear();
+        self.touched = touched;
         if result.is_err() {
             self.damage.reset();
         }
