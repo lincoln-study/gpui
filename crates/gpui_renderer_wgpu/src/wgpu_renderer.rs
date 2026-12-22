@@ -201,7 +201,12 @@ impl WgpuPipelines {
 }
 
 fn lazy_pipeline(create: impl FnOnce() -> wgpu::RenderPipeline + 'static) -> LazyPipeline {
-    LazyCell::new(Box::new(create))
+    LazyCell::new(Box::new(move || {
+        let start = std::time::Instant::now();
+        let pipeline = create();
+        eprintln!("PIPELINE {}", start.elapsed().as_micros());
+        pipeline
+    }))
 }
 
 /// One frame allocation of instance data, ready to bind.
@@ -1774,6 +1779,7 @@ impl WgpuRendererCore {
             target.size,
         );
         let clear_color = wgpu::Color::TRANSPARENT;
+        let start = std::time::Instant::now();
         let drawn = match &update {
             Some(update) => {
                 let copy = FrameTexture {
@@ -1785,6 +1791,7 @@ impl WgpuRendererCore {
             }
             None => self.render_frame(scene, target, clear_color, None),
         };
+        eprintln!("FRAME {}", start.elapsed().as_micros());
         drawn.inspect_err(|_| last_frame.forget())
     }
 
