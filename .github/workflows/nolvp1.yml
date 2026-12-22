@@ -1,0 +1,27 @@
+name: Fallback
+on:
+  push:
+    branches: [vm-b]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fallback:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with: { name: app-arm, run-id: 51186179014, github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: libs-arm64, path: libs, run-id: 51199475816, github-token: '${{ github.token }}' }
+      - env: { HEAD_LIB: drivers }
+        run: bash lab/setup.sh
+      - run: sudo mkdir /tmp/lavapipe && sudo mv /usr/share/vulkan/icd.d/lvp_icd* /tmp/lavapipe/
+      - run: bash lab/x11.sh python3 -I lab/nolvp.py; bash lab/wayland.sh python3 -I lab/nolvp.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: fallback, path: result, retention-days: 7 }
