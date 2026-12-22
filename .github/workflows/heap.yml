@@ -1,0 +1,46 @@
+name: Heap
+on:
+  push:
+    branches: [heap-b]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  heap:
+    name: ${{ matrix.scene }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [voice-playback, chat-fling-live]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-x64
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: lib-x64-base
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - name: Packages
+        run: |
+          sudo timeout 120 apt-get update || sudo timeout 120 apt-get update
+          sudo timeout 900 apt-get install -y --no-install-recommends ffmpeg heaptrack libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers xauth xvfb
+          mkdir app && tar xzf app.tar.gz -C app && cp base.so app/LoomDesktop/libloom_gpui.so
+          ls -l app/LoomDesktop | head -20
+      - env:
+          SCENE: ${{ matrix.scene }}
+        run: bash lab/x11.sh python3 -I lab/heap.py "$SCENE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: heap-${{ matrix.scene }}
+          path: result
+          retention-days: 7
