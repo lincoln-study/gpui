@@ -9,8 +9,22 @@ use gpui::{
 /// little from the last one is drawn into a copy of the last one, and copied to the surface.
 #[derive(Default)]
 pub(super) struct LastFrame {
+    frames: usize,
     damage: FrameDamage,
     copy: Option<FrameCopy>,
+}
+
+/// The resident memory of the process and its peak, in kilobytes.
+fn resident() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let read = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.trim().trim_end_matches(" kB").parse().ok())
+            .unwrap_or(0)
+    };
+    (read("VmRSS:"), read("VmHWM:"))
 }
 
 struct FrameCopy {
@@ -43,12 +57,45 @@ impl LastFrame {
         atlas: &AtlasChanges,
         size: Size<DevicePixels>,
     ) -> Option<CopyUpdate> {
+        let (rss, peak) = resident();
+        eprintln!(
+            "TRACE frame {}x{} primitives={} customs={} groups={} rss={rss} peak={peak} tiles={}",
+            size.width.0,
+            size.height.0,
+            scene.len(),
+            scene.customs.len(),
+            scene.composite_groups().len(),
+            match atlas {
+                AtlasChanges::Tiles(tiles) => tiles.len() as i64,
+                AtlasChanges::Everything => -1,
+            },
+        );
+        self.frames += 1;
+        if self.frames == 150
+            && let Some(report) = device.generate_allocator_report()
+        {
+            let mut by_name = std::collections::BTreeMap::<String, (usize, u64)>::new();
+            for allocation in &report.allocations {
+                let entry = by_name.entry(allocation.name.clone()).or_default();
+                entry.0 += 1;
+                entry.1 += allocation.size;
+            }
+            for (name, (count, bytes)) in by_name {
+                eprintln!("TRACE texture {count} {bytes} {name}");
+            }
+            eprintln!(
+                "TRACE allocated {} reserved {}",
+                report.total_allocated_bytes, report.total_reserved_bytes
+            );
+        }
         // `FrameDamage` can't tell what these change.
         if !scene.customs.is_empty() || !scene.composite_groups().is_empty() {
+            eprintln!("TRACE skipped");
             self.damage.reset();
             return self.skip_copy();
         }
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+        let started = std::time::Instant::now();
         let changed = self.damage.advance(
             scene,
             atlas,
@@ -59,6 +106,14 @@ impl LastFrame {
             },
             1,
         );
+        let took = started.elapsed().as_nanos();
+        let regions = changed
+            .regions()
+            .iter()
+            .map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom))
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!("TRACE changed {took} {regions}");
         let changed = changed.bounds;
         if covers_most(changed, size) {
             return self.skip_copy();

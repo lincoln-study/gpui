@@ -179,7 +179,8 @@ impl Damage {
         }
     }
 
-    fn regions(&self) -> &[DamageRegion] {
+    /// The separate regions.
+    pub fn regions(&self) -> &[DamageRegion] {
         if self.count == 0 {
             std::slice::from_ref(&self.bounds)
         } else {
