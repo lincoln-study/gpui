@@ -3,52 +3,20 @@
     "arm"
   ],
   "libs": {
-    "base": "1b927f608af542ec8b6ea0fb774a44fa11328182",
-    "final": "f2a8d47177496d4e16e4332b8483e0b2a7227580",
-    "large": "be00f9149d340939db165d1051005c0de7098245"
+    "first": "3b4fedf8e40270f3db850be4445c8444e4c97a6e"
   },
   "jobs": [
     {
-      "name": "large",
-      "script": "compare",
+      "name": "first",
+      "script": "first_use",
       "args": [
-        "8",
-        "base,final,large"
-      ],
-      "scenes": "everything-window",
-      "displays": [
-        "x11",
-        "wayland"
-      ],
-      "split": 1
-    },
-    {
-      "name": "two",
-      "script": "compare",
-      "args": [
-        "8",
-        "base,final"
+        "first"
       ],
       "scenes": "all",
       "displays": [
-        "x11",
-        "wayland"
+        "x11"
       ],
-      "split": 6
-    },
-    {
-      "name": "more2",
-      "script": "compare",
-      "args": [
-        "24",
-        "base,final"
-      ],
-      "scenes": "sticker-grid-fling",
-      "displays": [
-        "x11",
-        "wayland"
-      ],
-      "split": 1
+      "split": 2
     }
   ]
 }
