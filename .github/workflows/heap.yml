@@ -1,0 +1,37 @@
+name: Heap
+on:
+  push:
+    branches: [mem-desk]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  heap:
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [chat-fling-live, chat-context-menu, chat-stream-burst, window-resize, search-typing, everything-window, media-grid-fling, sticker-grid-fling]
+    name: ${{ matrix.scene }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-x64
+          run-id: 51179919279
+          github-token: ${{ github.token }}
+      - run: |
+          (curl -fsSL --retry 3 https://download.swift.org/swift-6.2.3-release/ubuntu2404/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-ubuntu24.04.tar.gz | tar xz -C /tmp --strip-components=3 --wildcards '*/usr/bin/swift-demangle' ; ls -l /tmp/swift-demangle) &
+          sudo timeout 90 apt-get update > /dev/null || sudo timeout 90 apt-get update > /dev/null
+          sudo timeout 600 apt-get install -y --no-install-recommends heaptrack libfontconfig1 libxkbcommon-x11-0 mesa-vulkan-drivers xvfb > /dev/null
+          tar xzf app.tar.gz
+          wait
+      - run: xvfb-run -a -s "-screen 0 2560x1600x24" python3 -I bench/line.py ${{ matrix.scene }}
+      - run: xvfb-run -a -s "-screen 0 2560x1600x24" python3 -I bench/heap.py ${{ matrix.scene }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heap-${{ matrix.scene }}
+          path: out
+          retention-days: 7
