@@ -1,0 +1,117 @@
+name: Bench
+on:
+  push:
+    branches: [bench-a]
+permissions:
+  contents: read
+  actions: read
+env:
+  LOOM: 4f58b4b2b42794087955c316a27fb16813971cb4
+  BASE: 541d84193bd23586249d798024ff2824422bca38
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      libs: ${{ steps.plan.outputs.libs }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      systems: ${{ steps.plan.outputs.systems }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: python3 -I bench/plan.py >> "$GITHUB_OUTPUT"
+
+  app:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.plan.outputs.systems) }}
+    runs-on: ${{ matrix.system == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: done
+        uses: actions/cache@v4
+        with:
+          path: app.tar.gz
+          key: app-${{ matrix.system }}-${{ env.LOOM }}-1
+      - if: steps.done.outputs.cache-hit != 'true'
+        run: bash bench/app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.system }}
+          path: app.tar.gz
+          retention-days: 7
+
+  libs:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.libs) }}
+    name: lib ${{ matrix.system }} ${{ matrix.name }}
+    runs-on: ${{ matrix.system == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - id: done
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.name }}.so
+          key: lib-${{ matrix.system }}-${{ env.LOOM }}-${{ matrix.commit }}-${{ matrix.name }}
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            loom/Devkit/gpui/target
+          key: target-${{ matrix.system }}-${{ env.LOOM }}-${{ matrix.name }}-${{ matrix.commit }}
+          restore-keys: |
+            target-${{ matrix.system }}-${{ env.LOOM }}-${{ matrix.name }}-
+            target-${{ matrix.system }}-${{ env.LOOM }}-
+      - if: steps.done.outputs.cache-hit != 'true'
+        run: bash bench/lib.sh ${{ matrix.name }} ${{ matrix.commit }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.system }}-${{ matrix.name }}
+          path: ${{ matrix.name }}.so
+          retention-days: 7
+
+  bench:
+    needs: [plan, app, libs]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.system }} ${{ matrix.display }} ${{ matrix.id }}
+    runs-on: ${{ matrix.system == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-${{ matrix.system }}*'
+          merge-multiple: true
+      - name: Runtime
+        run: bash bench/runtime.sh
+      - name: Run
+        run: bash bench/run.sh ${{ matrix.display }} ${{ matrix.script }} ${{ matrix.args }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: out-${{ matrix.system }}-${{ matrix.display }}-${{ matrix.id }}
+          path: out
+          retention-days: 14
+
+  table:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: out-*
+          path: all
+      - run: python3 -I bench/table.py all

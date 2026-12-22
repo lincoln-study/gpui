@@ -1,0 +1,10 @@
+{
+  "systems": ["x64", "arm"],
+  "libs": {
+    "base": "541d84193bd23586249d798024ff2824422bca38",
+    "trace": "435ad59949d24a18a881fc85db2fe4f77433e686"
+  },
+  "jobs": [
+    {"script": "trace", "scenes": "all", "displays": ["x11"], "split": 6, "systems": ["x64"]}
+  ]
+}
