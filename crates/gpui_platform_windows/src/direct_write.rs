@@ -290,9 +290,11 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         params: &RenderGlyphParams,
         raster_bounds: Bounds<DevicePixels>,
     ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
-        self.state
-            .read()
-            .rasterize_glyph(&self.components, params, raster_bounds)
+        gpui_renderer_d3d11::lab::RASTER.time(|| {
+            self.state
+                .read()
+                .rasterize_glyph(&self.components, params, raster_bounds)
+        })
     }
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
@@ -300,13 +302,17 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        let mut state = self.state.write();
-        let layout = state
-            .layout_line(&self.components, text, font_size, runs)
-            .log_err()
-            .unwrap_or_else(|| glyphless_layout(text, font_size));
-        state.report_missing_glyphs(text, runs, &layout);
-        layout
+        use gpui_renderer_d3d11::lab;
+        lab::SHAPED.add(text.len() as u64);
+        lab::SHAPE.time(|| {
+            let mut state = self.state.write();
+            let layout = state
+                .layout_line(&self.components, text, font_size, runs)
+                .log_err()
+                .unwrap_or_else(|| glyphless_layout(text, font_size));
+            state.report_missing_glyphs(text, runs, &layout);
+            layout
+        })
     }
 
     fn recommended_rendering_mode(

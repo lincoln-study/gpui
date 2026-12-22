@@ -113,6 +113,66 @@ impl Damage {
         }
     }
 
+    /// Fills `touched` with the primitives of `scene` that paint inside the damage, in order.
+    pub(crate) fn collect_touched(&self, scene: &Scene, touched: &mut Scene) {
+        let touches = |painted: Region| {
+            self.regions()
+                .iter()
+                .any(|region| !painted.intersect(*region).is_empty())
+        };
+        touched.clear();
+        touched
+            .shadows
+            .extend(scene.shadows.iter().filter(|shadow| {
+                touches(Region::painted(&shadow.bounds, &shadow.content_mask))
+            }));
+        touched.quads.extend(
+            scene
+                .quads
+                .iter()
+                .filter(|quad| touches(Region::painted(&quad.bounds, &quad.content_mask))),
+        );
+        touched.paths.extend(
+            scene
+                .paths
+                .iter()
+                .filter(|path| touches(Region::painted(&path.bounds(), path.content_mask())))
+                .cloned(),
+        );
+        touched
+            .underlines
+            .extend(scene.underlines.iter().filter(|underline| {
+                touches(Region::painted(&underline.bounds, &underline.content_mask))
+            }));
+        touched
+            .monochrome_sprites
+            .extend(scene.monochrome_sprites.iter().filter(|sprite| {
+                touches(sprite_region(
+                    &sprite.bounds,
+                    &sprite.content_mask,
+                    &sprite.transformation,
+                ))
+            }));
+        touched
+            .subpixel_sprites
+            .extend(scene.subpixel_sprites.iter().filter(|sprite| {
+                touches(sprite_region(
+                    &sprite.bounds,
+                    &sprite.content_mask,
+                    &sprite.transformation,
+                ))
+            }));
+        touched
+            .polychrome_sprites
+            .extend(scene.polychrome_sprites.iter().filter(|sprite| {
+                touches(Region::painted(&sprite.bounds, &sprite.content_mask))
+            }));
+    }
+
+    pub(crate) fn area(&self) -> i64 {
+        self.regions().iter().map(|region| region.area()).sum()
+    }
+
     /// Only pay for the extra depth clear if it can save at least half the pixels.
     pub(crate) fn sparse_regions(&self) -> Option<&[Region]> {
         let regions = self.regions();

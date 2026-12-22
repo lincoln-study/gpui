@@ -69,6 +69,7 @@ use windows::{
 use crate::FontRenderingParams;
 use crate::damage::{Damage, FrameDamage, FrameTarget, MAX_REGIONS, Region};
 use crate::directx_atlas::DirectXAtlas;
+use crate::lab;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
 
@@ -122,6 +123,7 @@ pub struct D3D11Renderer {
     skip_draws: bool,
 
     damage: FrameDamage,
+    touched: Scene,
 
     /// Declared last because dropping it flushes the context, which has to happen
     /// after the fields above release their resources.
@@ -342,6 +344,7 @@ impl D3D11Renderer {
             height: 1,
             skip_draws: false,
             damage: FrameDamage::default(),
+            touched: Scene::default(),
         })
     }
 
@@ -599,8 +602,13 @@ impl D3D11Renderer {
             // and so likely do not have the textures anymore that are required for drawing
             return Ok(());
         }
-        self.render(scene, clear_color(background_appearance))?;
-        self.present()
+        lab::PRIMITIVES.add(scene.len() as u64);
+        let result = lab::DRAW.time(|| {
+            self.render(scene, clear_color(background_appearance))?;
+            lab::PRESENT.time(|| self.present())
+        });
+        lab::frame();
+        result
     }
 
     /// Draws `scene` over `clear_color` into the render target, without presenting.
@@ -633,20 +641,36 @@ impl D3D11Renderer {
         clear_color: [f32; 4],
         buffer_count: usize,
     ) -> Result<()> {
-        let damage = self.damage.advance(
-            scene,
-            &self.atlas.take_changes(),
-            FrameTarget {
-                width: self.width,
-                height: self.height,
-                clear_color,
-            },
-            buffer_count,
-        );
+        let damage = lab::HASH.time(|| {
+            self.damage.advance(
+                scene,
+                &self.atlas.take_changes(),
+                FrameTarget {
+                    width: self.width,
+                    height: self.height,
+                    clear_color,
+                },
+                buffer_count,
+            )
+        });
         if damage.bounds.is_empty() {
             return Ok(());
         }
-        let result = self.render_region(scene, clear_color, Some(&damage));
+        let target = i64::from(self.width) * i64::from(self.height);
+        lab::AREA.add((damage.bounds.area() * 1000 / target) as u64);
+        lab::REGIONS.add((damage.area() * 1000 / target) as u64);
+        let result = if lab::has("cull") && damage.area() < target {
+            let mut touched = std::mem::take(&mut self.touched);
+            damage.collect_touched(scene, &mut touched);
+            lab::TOUCHED.add(touched.len() as u64);
+            let result = self.render_region(&touched, clear_color, Some(&damage));
+            touched.clear();
+            self.touched = touched;
+            result
+        } else {
+            lab::TOUCHED.add(scene.len() as u64);
+            self.render_region(scene, clear_color, Some(&damage))
+        };
         if result.is_err() {
             self.damage.reset();
         }
@@ -663,8 +687,13 @@ impl D3D11Renderer {
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(&clear_color, depth_scale, damage)?;
-        self.upload_scene_buffers(scene)?;
+        lab::UPLOAD.time(|| self.upload_scene_buffers(scene))?;
+        lab::ENCODE.time(|| self.draw_batches(scene, depth_scale))?;
+        self.discard_depth_buffer();
+        Ok(())
+    }
 
+    fn draw_batches(&mut self, scene: &Scene, depth_scale: f32) -> Result<()> {
         let annotation = self
             .devices
             .as_ref()
@@ -741,8 +770,8 @@ impl D3D11Renderer {
                     scene.surfaces.len(),
                 )
             })?;
+            lab::BATCHES.add(1);
         }
-        self.discard_depth_buffer();
         Ok(())
     }
 
@@ -851,6 +880,9 @@ impl D3D11Renderer {
     }
 
     fn draw_opaque_quads(&self, quad_count: usize) -> Result<()> {
+        if lab::has("opaque") {
+            return Ok(());
+        }
         let devices = self.devices.as_ref().context("devices missing")?;
         self.pipelines.opaque_quad_pipeline.draw(
             &devices.device_context,
@@ -1007,7 +1039,7 @@ impl D3D11Renderer {
     }
 
     fn draw_shadows(&mut self, start: usize, len: usize) -> Result<()> {
-        if len == 0 {
+        if len == 0 || lab::has("shadows") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1023,7 +1055,7 @@ impl D3D11Renderer {
     }
 
     fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
-        if len == 0 {
+        if len == 0 || lab::has("quads") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1039,7 +1071,7 @@ impl D3D11Renderer {
     }
 
     fn draw_paths(&mut self, tile_range: Range<usize>) -> Result<()> {
-        if tile_range.is_empty() {
+        if tile_range.is_empty() || lab::has("paths") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1055,7 +1087,7 @@ impl D3D11Renderer {
     }
 
     fn draw_underlines(&mut self, start: usize, len: usize) -> Result<()> {
-        if len == 0 {
+        if len == 0 || lab::has("underlines") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1076,7 +1108,7 @@ impl D3D11Renderer {
         start: usize,
         len: usize,
     ) -> Result<()> {
-        if len == 0 {
+        if len == 0 || lab::has("mono") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1102,7 +1134,7 @@ impl D3D11Renderer {
         start: usize,
         len: usize,
     ) -> Result<()> {
-        if len == 0 {
+        if len == 0 || lab::has("subpixel") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1128,7 +1160,7 @@ impl D3D11Renderer {
         start: usize,
         len: usize,
     ) -> Result<()> {
-        if len == 0 {
+        if len == 0 || lab::has("poly") {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1303,14 +1335,34 @@ impl DirectXRenderPipelines {
         let mono_sprites = PipelineState::new(
             device,
             "monochrome_sprite_pipeline",
-            ShaderModule::MonochromeSprite,
+            if lab::has("level") {
+                ShaderModule::MonoLevel
+            } else if lab::has("load") {
+                ShaderModule::MonoLoad
+            } else if lab::has("skip") {
+                ShaderModule::MonoSkip
+            } else if lab::has("flat") {
+                ShaderModule::MonoFlat
+            } else {
+                ShaderModule::MonochromeSprite
+            },
             512,
             create_blend_state(device)?,
         )?;
         let subpixel_sprites = PipelineState::new(
             device,
             "subpixel_sprite_pipeline",
-            ShaderModule::SubpixelSprite,
+            if lab::has("level") {
+                ShaderModule::SubLevel
+            } else if lab::has("load") {
+                ShaderModule::SubLoad
+            } else if lab::has("skip") {
+                ShaderModule::SubSkip
+            } else if lab::has("flat") {
+                ShaderModule::SubFlat
+            } else {
+                ShaderModule::SubpixelSprite
+            },
             512,
             create_blend_state_for_subpixel_rendering(device)?,
         )?;
@@ -2099,6 +2151,14 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        MonoLevel,
+        MonoLoad,
+        MonoSkip,
+        MonoFlat,
+        SubLevel,
+        SubLoad,
+        SubSkip,
+        SubFlat,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -2143,6 +2203,22 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::MonoLevel, ShaderStage::Vertex) => compiled_shader!("mono_level_vs"),
+            (ShaderModule::MonoLevel, ShaderStage::Fragment) => compiled_shader!("mono_level_ps"),
+            (ShaderModule::MonoLoad, ShaderStage::Vertex) => compiled_shader!("mono_load_vs"),
+            (ShaderModule::MonoLoad, ShaderStage::Fragment) => compiled_shader!("mono_load_ps"),
+            (ShaderModule::MonoSkip, ShaderStage::Vertex) => compiled_shader!("mono_skip_vs"),
+            (ShaderModule::MonoSkip, ShaderStage::Fragment) => compiled_shader!("mono_skip_ps"),
+            (ShaderModule::MonoFlat, ShaderStage::Vertex) => compiled_shader!("mono_flat_vs"),
+            (ShaderModule::MonoFlat, ShaderStage::Fragment) => compiled_shader!("mono_flat_ps"),
+            (ShaderModule::SubLevel, ShaderStage::Vertex) => compiled_shader!("sub_level_vs"),
+            (ShaderModule::SubLevel, ShaderStage::Fragment) => compiled_shader!("sub_level_ps"),
+            (ShaderModule::SubLoad, ShaderStage::Vertex) => compiled_shader!("sub_load_vs"),
+            (ShaderModule::SubLoad, ShaderStage::Fragment) => compiled_shader!("sub_load_ps"),
+            (ShaderModule::SubSkip, ShaderStage::Vertex) => compiled_shader!("sub_skip_vs"),
+            (ShaderModule::SubSkip, ShaderStage::Fragment) => compiled_shader!("sub_skip_ps"),
+            (ShaderModule::SubFlat, ShaderStage::Vertex) => compiled_shader!("sub_flat_vs"),
+            (ShaderModule::SubFlat, ShaderStage::Fragment) => compiled_shader!("sub_flat_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(
