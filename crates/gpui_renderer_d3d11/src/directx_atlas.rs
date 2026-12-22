@@ -12,8 +12,9 @@ use windows::Win32::Graphics::{
 };
 
 use gpui::{
-    AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
-    AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
+    AtlasBackend, AtlasChanges, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId,
+    AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point,
+    Size,
 };
 
 use crate::directx_devices::max_texture_dimension;
@@ -33,58 +34,6 @@ const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
 
 fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
     size.width.0 > DEDICATED_TEXTURE_THRESHOLD || size.height.0 > DEDICATED_TEXTURE_THRESHOLD
-}
-
-/// How many replaced tiles are worth telling apart from an atlas that changed everywhere.
-const MAX_TRACKED_CHANGES: usize = 64;
-
-/// The parts of the atlas whose pixels may differ from the last drawn frame.
-pub(crate) enum AtlasChanges {
-    Tiles(Vec<(AtlasTextureId, Bounds<DevicePixels>)>),
-    Everything,
-}
-
-impl Default for AtlasChanges {
-    fn default() -> Self {
-        Self::Tiles(Vec::new())
-    }
-}
-
-impl AtlasChanges {
-    pub(crate) fn is_empty(&self) -> bool {
-        match self {
-            Self::Tiles(tiles) => tiles.is_empty(),
-            Self::Everything => false,
-        }
-    }
-
-    pub(crate) fn touches(&self, tile: &AtlasTile) -> bool {
-        match self {
-            Self::Tiles(tiles) => tiles.iter().any(|(texture, bounds)| {
-                *texture == tile.texture_id && bounds.intersects(&tile.bounds)
-            }),
-            Self::Everything => true,
-        }
-    }
-
-    fn add(&mut self, texture: AtlasTextureId, bounds: Bounds<DevicePixels>) {
-        match self {
-            Self::Tiles(tiles) if tiles.len() < MAX_TRACKED_CHANGES => {
-                tiles.push((texture, bounds))
-            }
-            Self::Tiles(_) | Self::Everything => *self = Self::Everything,
-        }
-    }
-
-    fn add_texture(&mut self, texture: AtlasTextureId) {
-        self.add(
-            texture,
-            Bounds {
-                origin: Point::default(),
-                size: Size::new(DevicePixels(i32::MAX), DevicePixels(i32::MAX)),
-            },
-        );
-    }
 }
 
 pub(crate) struct DirectXAtlas {

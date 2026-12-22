@@ -1,7 +1,6 @@
 #![cfg(target_os = "windows")]
 #![doc = include_str!("../README.md")]
 
-mod damage;
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
