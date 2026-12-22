@@ -171,6 +171,29 @@ pub struct MetalRenderer {
     group_targets: GroupTargetPool,
 }
 
+#[derive(Clone)]
+struct SharedObjects {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    opaque_quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    clear_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+}
+
+thread_local! {
+    static SHARED_OBJECTS: std::cell::RefCell<Option<SharedObjects>> = const { std::cell::RefCell::new(None) };
+}
+
 impl MetalRenderer {
     /// Creates a new MetalRenderer with a CAMetalLayer for window-based rendering.
     pub fn new(
@@ -268,12 +291,7 @@ impl MetalRenderer {
         MTLCreateSystemDefaultDevice().context("accessing a compatible Metal device")
     }
 
-    fn new_internal(
-        device: Retained<ProtocolObject<dyn MTLDevice>>,
-        layer: Option<Retained<CAMetalLayer>>,
-        opaque: bool,
-        instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
-    ) -> Result<Self> {
+    fn build_objects(device: Retained<ProtocolObject<dyn MTLDevice>>) -> Result<SharedObjects> {
         #[cfg(feature = "runtime_shaders")]
         let library = device
             .newLibraryWithSource_options_error(
@@ -287,15 +305,6 @@ impl MetalRenderer {
                 SHADERS_METALLIB,
             ))
             .context("loading Metal library")?;
-
-        // Shared memory can be used only if CPU and GPU share the same memory space.
-        // https://developer.apple.com/documentation/metal/setting-resource-storage-modes
-        // iOS does not support managed resources. Its simulator may report a
-        // non-unified host GPU even though resources must still use shared storage.
-        let is_unified_memory = cfg!(target_os = "ios") || device.hasUnifiedMemory();
-        // Only Apple GPUs can create shared-storage textures on macOS.
-        // https://developer.apple.com/documentation/metal/mtlgpufamily
-        let is_apple_gpu = device.supportsFamily(MTLGPUFamily::Apple1);
 
         let path_tiles_pipeline_state = build_pipeline_state(
             &device,
@@ -393,6 +402,67 @@ impl MetalRenderer {
         let depth_test_state = build_depth_stencil_state(&device, false)?;
 
         let command_queue = device.newCommandQueue().context("creating command queue")?;
+        Ok(SharedObjects {
+            device,
+            library,
+            command_queue,
+            depth_write_state,
+            depth_test_state,
+            path_tiles_pipeline_state,
+            shadows_pipeline_state,
+            quads_pipeline_state,
+            opaque_quads_pipeline_state,
+            clear_pipeline_state,
+            underlines_pipeline_state,
+            monochrome_sprites_pipeline_state,
+            polychrome_sprites_pipeline_state,
+            surfaces_pipeline_state,
+            native_views_pipeline_state,
+        })
+    }
+
+    fn new_internal(
+        device: Retained<ProtocolObject<dyn MTLDevice>>,
+        layer: Option<Retained<CAMetalLayer>>,
+        opaque: bool,
+        instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+    ) -> Result<Self> {
+        let shares = std::env::var_os("LOOM_MEM_SHARE").is_some();
+        let known = if shares { SHARED_OBJECTS.with_borrow(|shared| shared.clone()) } else { None };
+        let objects = match known {
+            Some(objects) => objects,
+            None => Self::build_objects(device)?,
+        };
+        if shares {
+            SHARED_OBJECTS.with_borrow_mut(|shared| *shared = Some(objects.clone()));
+        }
+        let SharedObjects {
+            device,
+            library,
+            command_queue,
+            depth_write_state,
+            depth_test_state,
+            path_tiles_pipeline_state,
+            shadows_pipeline_state,
+            quads_pipeline_state,
+            opaque_quads_pipeline_state,
+            clear_pipeline_state,
+            underlines_pipeline_state,
+            monochrome_sprites_pipeline_state,
+            polychrome_sprites_pipeline_state,
+            surfaces_pipeline_state,
+            native_views_pipeline_state,
+        } = objects;
+
+        // Shared memory can be used only if CPU and GPU share the same memory space.
+        // https://developer.apple.com/documentation/metal/setting-resource-storage-modes
+        // iOS does not support managed resources. Its simulator may report a
+        // non-unified host GPU even though resources must still use shared storage.
+        let is_unified_memory = cfg!(target_os = "ios") || device.hasUnifiedMemory();
+        // Only Apple GPUs can create shared-storage textures on macOS.
+        // https://developer.apple.com/documentation/metal/mtlgpufamily
+        let is_apple_gpu = device.supportsFamily(MTLGPUFamily::Apple1);
+
         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
         let sprite_atlas = Rc::new(MetalAtlas::new(device.clone(), supports_shared_storage));
         let mut cache = ptr::null_mut();
@@ -412,7 +482,7 @@ impl MetalRenderer {
             observer: None,
             device,
             layer,
-            custom: Default::default(),
+            custom: custom::Cache::for_renderer(shares),
             presents_with_transaction: false,
             is_apple_gpu,
             is_unified_memory,

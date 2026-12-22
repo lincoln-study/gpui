@@ -1,0 +1,9 @@
+name: Nothing
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  nothing:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

@@ -8,10 +8,32 @@ type Sampler = Retained<ProtocolObject<dyn MTLSamplerState>>;
 type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 type Source = &'static str;
 
+type Libraries = Rc<std::cell::RefCell<HashMap<Source, Retained<ProtocolObject<dyn MTLLibrary>>>>>;
+type Pipelines = Rc<std::cell::RefCell<HashMap<(Source, Source, Source), Pipeline>>>;
+
+thread_local! {
+    static SHARED: (Libraries, Pipelines) = Default::default();
+}
+
+impl Cache {
+    pub(super) fn for_renderer(shares: bool) -> Self {
+        let (libraries, pipelines) = if shares {
+            SHARED.with(|shared| shared.clone())
+        } else {
+            Default::default()
+        };
+        Self {
+            libraries,
+            pipelines,
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
-    libraries: HashMap<Source, Retained<ProtocolObject<dyn MTLLibrary>>>,
-    pipelines: HashMap<(Source, Source, Source), Pipeline>,
+    libraries: Libraries,
+    pipelines: Pipelines,
     sampler: Option<Sampler>,
     blur: [Option<BlurPipelines>; 2],
     pub(super) blur_targets: Vec<BlurTarget>,
@@ -171,26 +193,32 @@ impl MetalRenderer {
         );
         let cache = &mut self.custom;
         let key = (pass.source, pass.vertex, pass.fragment);
-        let pipeline = match cache.pipelines.get(&key) {
-            Some(pipeline) => pipeline.clone(),
+        let known = cache.pipelines.borrow().get(&key).cloned();
+        let pipeline = match known {
+            Some(pipeline) => pipeline,
             None => {
-                if !cache.libraries.contains_key(pass.source) {
-                    let library = self
-                        .device
-                        .newLibraryWithSource_options_error(&NSString::from_str(pass.source), None)
-                        .context("compiling custom shader")?;
-                    cache.libraries.insert(pass.source, library);
-                }
+                let library = cache.libraries.borrow().get(pass.source).cloned();
+                let library = match library {
+                    Some(library) => library,
+                    None => {
+                        let library = self
+                            .device
+                            .newLibraryWithSource_options_error(&NSString::from_str(pass.source), None)
+                            .context("compiling custom shader")?;
+                        cache.libraries.borrow_mut().insert(pass.source, library.clone());
+                        library
+                    }
+                };
                 let pipeline = pipeline_with_blend(
                     &self.device,
-                    &cache.libraries[pass.source],
+                    &library,
                     pass.fragment,
                     pass.vertex,
                     pass.fragment,
                     MTLPixelFormat::BGRA8Unorm,
                     Some(MTLBlendFactor::One),
                 )?;
-                cache.pipelines.insert(key, pipeline.clone());
+                cache.pipelines.borrow_mut().insert(key, pipeline.clone());
                 pipeline
             }
         };
