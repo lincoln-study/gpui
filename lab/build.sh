@@ -27,7 +27,6 @@ if [[ ! -f app/LoomDesktop/LoomDesktop.exe ]]; then
   cp -R Loom/Devkit/desktop/dist/LoomDesktop app/
   rm -f app/LoomDesktop/loom_gpui.dll
 fi
-[[ -d app/dll/base ]] && mv app/dll/base app/dll/1b927f608af5
 : > app/dll/variants.txt
 for line in "${variants[@]}"; do
   read -r name sha more <<< "$line"

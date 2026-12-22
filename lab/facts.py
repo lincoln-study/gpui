@@ -1,4 +1,4 @@
-"""Time, cycles and memory of scenes, every build in turns. Lines of lab/plan.txt: turns | scenes | builds."""
+"""Time, cycles and memory of scenes, every build in turns. Lines of the plan: turns | scenes | builds."""
 import statistics
 from common import *
 
@@ -36,8 +36,8 @@ def measure(turns, scenes, names):
                 print(f"      {name:10}" + " ".join(key + "=" + "/".join(f"{middle(runs, lambda r: r['lab'][key][i]):.2f}" for i in range(len(runs[0]["lab"][key]))) for key in runs[0]["lab"]), flush=True)
 
 
-for line in (ROOT / "lab/plan.txt").read_text().split("\n"):
+for line in pathlib.Path(sys.argv[1]).read_text().split("\n"):
     if line.strip() and not line.startswith("#"):
         turns, scenes, names = (part.split() for part in line.split("|"))
         measure(int(turns[0]), scenes if scenes != ["all"] else SCENES, names if names != ["all"] else variants())
-(RESULT / "facts.json").write_text(json.dumps([{"scene": s, "build": n, "runs": r} for (s, n), r in rows.items()]))
+(RESULT / f"{pathlib.Path(sys.argv[1]).stem}.json").write_text(json.dumps([{"scene": s, "build": n, "runs": r} for (s, n), r in rows.items()]))
