@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+(async () => {
+  const query = new URLSearchParams(location.search);
+  const size = Number(query.get("size")), cell = Math.floor(size * 5 / 4), columns = 64;
+  const text = await (await fetch(query.get("list"))).text();
+  const lines = text.split("\n").filter(line => line);
+  const face = new FontFace("Test", `url(${query.get("font")})`, { weight: "1 1000" });
+  await face.load();
+  document.fonts.add(face);
+  const canvas = document.createElement("canvas");
+  canvas.width = columns * cell;
+  canvas.height = Math.ceil(lines.length / columns) * cell;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.fillStyle = "white";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "black";
+  lines.forEach((line, i) => {
+    const [text, weight] = line.split("\t").reverse();
+    context.font = `${weight ?? 400} ${size}px Test`;
+    context.fillText(text, i % columns * cell + Math.floor(size / 10), Math.floor(i / columns) * cell + size);
+  });
+  const png = await new Promise(done => canvas.toBlob(done));
+  await fetch("/" + query.get("out"), { method: "POST", body: png });
+})().catch(error => fetch("/error.txt", { method: "POST", body: String(error) }));
+</script>

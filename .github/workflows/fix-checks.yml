@@ -1,0 +1,118 @@
+name: Fix checks
+on:
+  push:
+    branches: [fix-checks]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fix-checks-${{ github.sha }}
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: '0'
+jobs:
+  check:
+    if: contains(github.event.head_commit.message, 'checks')
+    runs-on: ${{ startsWith(matrix.group, 'notify') && 'ubuntu-24.04' || 'ubuntu-22.04' }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [colr, colrlab]
+    name: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - name: Source
+        run: |
+          git init -q src && cd src
+          git remote add origin https://github.com/${{ github.repository }}.git
+          git remote add upstream https://github.com/TelegramMessenger/gpui.git
+          git fetch -q --depth 100 upstream telegram
+          for branch in $(grep -v '^#' ../lab/spec.txt | cut -d'|' -f3 | sort -u); do
+            git fetch -q --depth 100 origin "$branch:refs/remotes/origin/$branch"
+          done
+          git checkout -q upstream/telegram
+      - name: Packages
+        run: |
+          case "${{ matrix.group }}" in
+            x11*) extra="xvfb xauth openbox xdotool xclip x11-xkb-utils x11-utils dbus dbus-user-session cinnamon-settings-daemon mate-settings-daemon xfce4-settings" ;;
+            wayland*) extra="sway wtype wl-clipboard" ;;
+            notify*) extra="xvfb dunst dbus dbus-user-session libglib2.0-bin jq" ;;
+            emoji*) extra="fonts-dejavu-core fonts-noto-color-emoji" ;;
+            colr*) extra="dbus fonts-dejavu-core fonts-noto-color-emoji python3-venv time" ;;
+            *) extra="dbus" ;;
+          esac
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends build-essential libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config $extra
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/target
+          key: fix-${{ matrix.group }}-${{ github.sha }}
+          restore-keys: |
+            fix-${{ matrix.group }}-
+            fix-rest-
+      - name: Run
+        working-directory: src
+        run: bash ../lab/check.sh "${{ matrix.group }}"
+  desktop:
+    if: contains(github.event.head_commit.message, 'desktop')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LOOM: 4f58b4b2b42794087955c316a27fb16813971cb4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-x64
+          run-id: 51186179014
+          github-token: ${{ github.token }}
+      - name: Packages
+        run: |
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-noto-color-emoji libegl1 libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xauth xvfb
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: desktop-${{ github.sha }}
+          restore-keys: desktop-
+      - name: Build
+        run: bash lab/desktop/build.sh fix-colr-v1-emoji
+      - name: Bitmap font
+        run: |
+          fc-list | grep -i emoji
+          xvfb-run -a -s "-screen 0 2560x1600x24" python3 -I lab/desktop/measure.py 5 bitmap chat-emoji-wall emoji-picker-fling emoji-search-morph
+      - name: Font of Fedora
+        run: |
+          font=$(fc-list | grep -i coloremoji | head -1 | cut -d: -f1)
+          sudo curl -sfL -o "$font" https://raw.githubusercontent.com/googlefonts/noto-emoji/main/2D/fonts/Noto-COLRv1.ttf
+          fc-cache -f; ls -l "$font"
+          xvfb-run -a -s "-screen 0 2560x1600x24" python3 -I lab/desktop/measure.py 2 COLRv1 chat-emoji-wall emoji-picker-fling
+  others:
+    if: contains(github.event.head_commit.message, 'systems')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          ref: fix-colr-v1-emoji
+      - run: cargo test --locked -p gpui_platform --test text_system

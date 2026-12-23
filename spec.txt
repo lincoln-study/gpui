@@ -1,0 +1,9 @@
+# GROUP|CHECK|BRANCH|EXPECTED|CHANGE
+colr|style|fix-colr-v1-emoji|pass|
+colr|wgpu|fix-colr-v1-emoji|pass|
+colr|wgpu|fix-colr-v1-emoji|fail|git checkout -q $base -- crates/gpui_renderer_wgpu Cargo.lock Cargo.toml crates/gpui/Cargo.toml && rm -f crates/gpui_renderer_wgpu/src/paint_graph.rs
+colr|clippy-wgpu|fix-colr-v1-emoji|pass|
+colr|wasm|fix-colr-v1-emoji|pass|
+colr|colrmutate|fix-colr-v1-emoji|pass|
+colr|colrfuzz|fix-colr-v1-emoji|pass|
+colrlab|colrlab|fix-colr-v1-emoji|pass|
