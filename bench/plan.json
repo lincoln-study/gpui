@@ -11,14 +11,14 @@
       "name": "now",
       "script": "compare",
       "args": [
-        "8",
+        "6",
         "base,final"
       ],
       "scenes": "voice-playback chatlist-live media-grid-fling everything-window window-resize chat-stream-burst",
       "displays": [
         "x11"
       ],
-      "split": 1
+      "split": 2
     },
     {
       "name": "window",
