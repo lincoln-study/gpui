@@ -1981,8 +1981,9 @@ impl WgpuRendererCore {
             }
             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
 
+            let skip = std::env::var("LAB_SKIP").unwrap_or_default();
             let quad_count = scene.quads.len();
-            if quad_count > 0 {
+            if quad_count > 0 && !skip.contains("opaque") {
                 let mut bound_opaque = false;
                 let mut emit_opaque_run = |run: Range<usize>| {
                     if !bound_opaque {
@@ -2040,6 +2041,30 @@ impl WgpuRendererCore {
                         maximum_depth,
                     );
                     last_depth = Some((minimum_depth, maximum_depth));
+                }
+
+                let kind = match &batch {
+                    PrimitiveBatch::Quads(_) => "quads",
+                    PrimitiveBatch::Shadows(_) => "shadows",
+                    PrimitiveBatch::Paths(_) => "paths",
+                    PrimitiveBatch::Underlines(_) => "underlines",
+                    PrimitiveBatch::MonochromeSprites { .. } => "mono",
+                    PrimitiveBatch::SubpixelSprites { .. } => "subpixel",
+                    PrimitiveBatch::PolychromeSprites { .. } => "poly",
+                    _ => "other",
+                };
+                if skip.contains(kind) {
+                    match batch {
+                        PrimitiveBatch::Quads(range) => quad_cursor += range.len() as u32,
+                        PrimitiveBatch::Paths(range) => {
+                            path_tile_cursor += scene.paths[range]
+                                .iter()
+                                .map(PaintedPath::tile_count)
+                                .sum::<usize>();
+                        }
+                        _ => {}
+                    }
+                    continue;
                 }
 
                 match batch {
