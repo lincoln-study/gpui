@@ -34,13 +34,6 @@ jobs:
           echo "BASE=$base" >> "$GITHUB_ENV"
           echo "PACKAGES=$packages" >> "$GITHUB_ENV"
           git log -1 --format='%H %an <%ae>%n%B'
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            gpui/target
-          key: win-check-${{ github.sha }}
-          restore-keys: win-check-
       - name: Style
         working-directory: gpui
         run: |
@@ -55,6 +48,16 @@ jobs:
         working-directory: gpui
         run: cargo clippy --locked $PACKAGES --all-targets --all-features -- --deny warnings --allow clippy::redundant_clone
       - name: Test
+        id: test
         if: ${{ !cancelled() }}
         working-directory: gpui
-        run: cargo test --locked $PACKAGES --all-features --no-fail-fast -- --test-threads=1
+        run: cargo test --locked $PACKAGES --all-features --no-fail-fast -- --test-threads=1 2>&1 | tee ../tests.txt
+      - name: Failed tests without the change
+        if: ${{ !cancelled() && steps.test.outcome == 'failure' }}
+        working-directory: gpui
+        run: |
+          mapfile -t failed < <(tr -d '\r' < ../tests.txt | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | sort -u)
+          echo "failed with the change: ${failed[*]:-none, the tests did not build}"
+          test "${#failed[@]}" -gt 0 || exit 0
+          git checkout -q "$BASE"
+          cargo test --locked $PACKAGES --all-features --no-fail-fast -- --test-threads=1 --exact "${failed[@]}"
