@@ -43,7 +43,3 @@ for line in "${variants[@]}"; do
 done
 cat app/dll/variants.txt
 du -sh app target "$HOME/.cargo/registry" 2>/dev/null || true
-tar cf app.tar app
-mkdir -p state && cp Loom/Devkit/gpui/Cargo.lock state/
-rm -rf target/release/incremental
-tar cf state.tar state target

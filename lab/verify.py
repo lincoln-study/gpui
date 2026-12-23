@@ -94,6 +94,8 @@ def events(app, lines):
                 desk.place(window, 5, 5, 700 + step * 8, 500 + step * 5)
                 time.sleep(.03)
         phase("dragged edge", drag)
+    print(f"        still running after the events: {app.poll() is None}", flush=True)
+    app.kill()
 
 
 def switch(app, lines):
@@ -112,7 +114,8 @@ mode = sys.argv[1]
 if mode == "few":
     for bench in ("voice-playback", "chatlist-live", "search-typing", "sticker-grid-fling", "media-grid-fling"):
         scene("verify", bench)
-    scene("verify", "voice-playback", "--frames", "1300", act=events)
+    scene("verify", "voice-playback", extra="transparent")
+    scene("verify", "voice-playback", "--frames", "100000", act=events)
     print("\nControl: the damage of one buffer is left out on purpose, so frames must differ")
     scene("verify", "voice-playback", extra="miss")
 elif mode == "scenes":
@@ -125,7 +128,7 @@ elif mode == "scenes":
         scene("verify", bench, extra="miss")
 else:
     for bench in ("voice-playback", "chatlist-live", "chat-stream-burst"):
-        scene("verify", bench, "--frames", "2600", act=events)
+        scene("verify", bench, "--frames", "100000", act=events)
     scene("verify", "voice-playback", "--frames", "1200", act=switch)
     subprocess.run(["powershell", "-NoProfile", "-Command", "Get-PnpDevice -Class Display | Format-Table Status,FriendlyName -AutoSize"])
 print(f"\nALL {mode}: frames {total[0]} partial {total[1]} unchanged {total[2]} DIFFERENT {total[3]}")

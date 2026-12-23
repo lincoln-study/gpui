@@ -51,20 +51,6 @@ jobs:
       - name: Build
         if: steps.old.outputs.missing != '0'
         run: bash lab/build.sh ${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
-        if: steps.old.outputs.missing != '0' && contains(matrix.steps, 'verify')
-        with:
-          name: app-${{ matrix.arch }}
-          path: app.tar
-          compression-level: 4
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.old.outputs.missing != '0' && contains(matrix.steps, 'verify')
-        with:
-          name: state-${{ matrix.arch }}
-          path: state.tar
-          compression-level: 3
-          retention-days: 7
       - name: Machine
         if: contains(matrix.steps, 'machine')
         run: python lab/machine.py
