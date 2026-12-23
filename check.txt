@@ -1,1 +1,1 @@
-1b30459b4b659aaa6d08dc0c55b76821e1d97ef0 20b00899baee365f48aa4fad948b957145f14ba6 -p gpui_renderer_d3d11
+55a1d310ac6af9fb42e4ad65de45ae0e82059575 5eb5c91551e0b726bda1f2cb6ad25e79ec4ed716 -p gpui_platform_windows
