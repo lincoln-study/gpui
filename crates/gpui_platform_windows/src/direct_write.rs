@@ -2666,11 +2666,11 @@ fn font_face_info(font_face: &IDWriteFontFace3) -> FontFaceInfo {
     FontFaceInfo::from_tables(|tag| font_table(font_face, tag), COLOR_GLYPH_SUPPORT)
 }
 
-/// A copy of the font table with the given tag, if the face has it.
-fn font_table(font_face: &IDWriteFontFace3, tag: [u8; 4]) -> Option<Vec<u8>> {
+/// The font table with the given tag, if the face has it.
+fn font_table(font_face: &IDWriteFontFace3, tag: [u8; 4]) -> Option<FontTable<'_>> {
     let mut data = std::ptr::null_mut();
     let mut size = 0;
-    let mut table_context = std::ptr::null_mut();
+    let mut context = std::ptr::null_mut();
     let mut exists = BOOL(0);
     // SAFETY: the out pointers are valid for the duration of the call.
     unsafe {
@@ -2678,7 +2678,7 @@ fn font_table(font_face: &IDWriteFontFace3, tag: [u8; 4]) -> Option<Vec<u8>> {
             u32::from_le_bytes(tag),
             &mut data,
             &mut size,
-            &mut table_context,
+            &mut context,
             &mut exists,
         )
     }
@@ -2686,16 +2686,41 @@ fn font_table(font_face: &IDWriteFontFace3, tag: [u8; 4]) -> Option<Vec<u8>> {
     if !exists.as_bool() {
         return None;
     }
-    let table = if data.is_null() {
-        Vec::new()
+    let data = if data.is_null() {
+        &[]
     } else {
         // SAFETY: DirectWrite keeps the `size` bytes at `data` alive until the table context is
-        // released below.
-        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) }.to_vec()
+        // released, which is when the `FontTable` is dropped.
+        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) }
     };
-    // SAFETY: `table_context` came from the `TryGetFontTable` call above and is released once.
-    unsafe { font_face.ReleaseFontTable(table_context) };
-    Some(table)
+    Some(FontTable {
+        font_face,
+        context,
+        data,
+    })
+}
+
+/// A font table where DirectWrite mapped it, so that only the parts that are read take memory.
+/// The `COLR` table of Segoe UI Emoji alone has about 7 MB in Windows 11.
+struct FontTable<'a> {
+    font_face: &'a IDWriteFontFace3,
+    context: *mut c_void,
+    data: &'a [u8],
+}
+
+impl std::ops::Deref for FontTable<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.data
+    }
+}
+
+impl Drop for FontTable<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the context came from a successful `TryGetFontTable` and is released once.
+        unsafe { self.font_face.ReleaseFontTable(self.context) };
+    }
 }
 
 const DEFAULT_LOCALE_NAME: PCWSTR = windows::core::w!("en-US");
@@ -2718,7 +2743,7 @@ fn is_line_separator(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectWriteTextSystem, get_font_names_from_collection,
+        DirectWriteTextSystem, font_table, get_font_names_from_collection,
         get_typographic_names_from_collection,
     };
     use std::{borrow::Cow, sync::Arc};
@@ -3509,6 +3534,19 @@ mod tests {
         }
         assert!(color_glyph_count > 1000, "{color_glyph_count} color glyphs");
         assert_eq!(mismatches, []);
+        Ok(())
+    }
+
+    #[test]
+    fn font_tables_are_read_where_directwrite_mapped_them() -> Result<()> {
+        let fonts = DirectWriteTextSystem::new()?;
+        let font_id = fonts.font_id(&gpui::font("Segoe UI Emoji"))?;
+        let state = fonts.state.read();
+        let font_face = &state.fonts[font_id.0].font_face;
+        let table = font_table(font_face, *b"COLR").context("no color glyphs")?;
+        let same_table = font_table(font_face, *b"COLR").context("no color glyphs")?;
+        assert_eq!(table.as_ptr(), same_table.as_ptr());
+        assert!(font_table(font_face, *b"none").is_none());
         Ok(())
     }
 
