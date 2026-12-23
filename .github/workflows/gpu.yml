@@ -1,0 +1,60 @@
+name: Windows test programs
+on:
+  push:
+    branches: [gpu-test]
+permissions:
+  contents: read
+concurrency:
+  group: gpu-test
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  programs:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Print the specs of the window's GPU
+        run: |
+          python - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("crates/gpui/examples/hello_world.rs"); s = p.read_text(encoding="utf-8")
+          i = s.index("fn render(&mut self"); print(s[i:i + 160])
+          i = s.index("{", i) + 1
+          head = s[s.index("fn render(&mut self"):i]
+          name = re.search(r"(\w+): &mut Window", head).group(1)
+          if name.startswith("_"):
+              s = s.replace(head, head.replace(name + ": &mut Window", "window: &mut Window"), 1); name = "window"
+              i = s.index("{", s.index("fn render(&mut self")) + 1
+          s = s[:i] + f'\n        println!("{{:?}}", {name}.gpu_specs());' + s[i:]
+          p.write_text(s, encoding="utf-8")
+          PY
+          git diff
+      - run: cargo test --locked -p gpui_renderer_d3d11 --all-features --no-run --message-format=json-render-diagnostics > tests.json
+      - run: cargo build --locked -p gpui --example hello_world
+      - name: Collect and try them
+        run: |
+          mkdir out
+          python - <<'PY'
+          import json, shutil
+          for line in open("tests.json", encoding="utf-8"):
+              try: m = json.loads(line)
+              except ValueError: continue
+              if m.get("executable") and m.get("profile", {}).get("test"): print(m["executable"]); shutil.copy(m["executable"], "out/")
+          PY
+          cp target/debug/examples/hello_world.exe out/
+          ls -la out
+          for t in out/gpui_renderer_d3d11*.exe; do "$t" --test-threads=1 2>&1 | tail -4; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: out/
