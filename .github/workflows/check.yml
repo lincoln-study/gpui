@@ -1,0 +1,49 @@
+name: Check
+on:
+  push:
+    branches: [check-a-style]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  BASE: 0e53bbed407a60c5da1db54f883a369b9fc2c55a
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: style
+            run: |
+              git reset -q --soft FETCH_HEAD && git reset -q -- .github
+              files=$(git diff --cached --name-only --diff-filter=d | grep '\.rs$')
+              cargo fmt --all -- --check > /tmp/fmt.txt || true
+              for f in $files; do if grep -q "$f:" /tmp/fmt.txt; then grep -A40 "$f:" /tmp/fmt.txt; bad=1; fi; done
+              if test -n "${bad:-}"; then exit 1; fi; echo "our files are formatted"
+              node script/release-notes check && echo "release note ok"
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.system || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upstream
+        run: git fetch -q --depth 1 https://github.com/TelegramMessenger/gpui.git "$BASE"
+      - name: Packages
+        run: |
+          sudo timeout 60 apt-get update || sudo timeout 60 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends build-essential libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config ${{ matrix.packages }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: check-${{ matrix.name }}-
+      - name: Run
+        env:
+          SCRIPT: ${{ matrix.run }}
+        run: |
+          set -eo pipefail
+          printf "%s" "$SCRIPT" > /tmp/run.sh; bash -eo pipefail /tmp/run.sh
