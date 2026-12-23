@@ -3,20 +3,33 @@
     "arm"
   ],
   "libs": {
-    "base": "20b00899baee365f48aa4fad948b957145f14ba6",
-    "final": "14ef3667e72b7fabf3e89e177da15325f1943e40"
+    "base": "0e53bbed407a60c5da1db54f883a369b9fc2c55a",
+    "final": "b1d8c8e69dc3fa549389202cc39ec36a6bb42db6"
   },
   "jobs": [
     {
       "name": "now",
       "script": "compare",
       "args": [
-        "4",
+        "8",
         "base,final"
       ],
-      "scenes": "chat-stream-burst media-grid-fling voice-playback window-resize chat-albums-loading chat-fling-live",
+      "scenes": "voice-playback chatlist-live media-grid-fling everything-window window-resize chat-stream-burst",
       "displays": [
         "x11"
+      ],
+      "split": 1
+    },
+    {
+      "name": "window",
+      "script": "window",
+      "args": [
+        "base,final"
+      ],
+      "scenes": "",
+      "displays": [
+        "x11",
+        "wayland"
       ],
       "split": 1
     }
