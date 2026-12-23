@@ -13,37 +13,32 @@ env:
   CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
   GH_TOKEN: ${{ github.token }}
+  STEPS: probe scenes desktop
 defaults:
   run:
     shell: bash
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      arch: ${{ steps.read.outputs.arch }}
-      steps: ${{ steps.read.outputs.steps }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - id: read
-        run: |
-          echo "arch=$(jq -cn '$ARGS.positional' --args $(sed -n 1p lab/arch.txt))" >> "$GITHUB_OUTPUT"
-          echo "steps=$(sed -n 2p lab/arch.txt)" >> "$GITHUB_OUTPUT"
   lab:
-    needs: plan
     name: lab ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(needs.plan.outputs.arch) }}
+        arch: [arm64]
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Probe
+        if: contains(env.STEPS, 'probe')
+        run: python -X utf8 lab/probe.py 2>&1 | tee probe.txt
+      - uses: actions/upload-artifact@v4
+        if: contains(env.STEPS, 'probe')
+        with:
+          name: probe-${{ matrix.arch }}
+          path: probe.txt
       - name: Look for an earlier build
         id: old
         run: bash lab/old.sh ${{ matrix.arch }}
@@ -71,7 +66,7 @@ jobs:
           compression-level: 3
           retention-days: 7
       - name: Machine
-        if: contains(needs.plan.outputs.steps, 'machine')
+        if: contains(env.STEPS, 'machine')
         run: python lab/machine.py
       - name: Scenes 1
         run: python lab/facts.py lab/plan-1.txt 2>&1 | tee result-1.txt
@@ -88,17 +83,26 @@ jobs:
           name: scenes-2-${{ matrix.arch }}
           path: result-2.txt
       - name: Memory
-        if: ${{ !cancelled() && contains(needs.plan.outputs.steps, 'memory') }}
+        if: ${{ !cancelled() && contains(env.STEPS, 'memory') }}
         run: python lab/memory.py 2>&1 | tee memory.txt
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(needs.plan.outputs.steps, 'memory') }}
+        if: ${{ !cancelled() && contains(env.STEPS, 'memory') }}
         with:
           name: memory-${{ matrix.arch }}
           path: memory.txt
       - name: Profile
-        if: ${{ !cancelled() && contains(needs.plan.outputs.steps, 'profile') }}
+        if: ${{ !cancelled() && contains(env.STEPS, 'profile') }}
         timeout-minutes: 35
         run: python lab/profile.py
+      - name: Basic display driver
+        if: ${{ !cancelled() && contains(env.STEPS, 'desktop') }}
+        timeout-minutes: 10
+        run: bash lab/basic.sh 2>&1 | tee basic.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && contains(env.STEPS, 'desktop') }}
+        with:
+          name: basic-${{ matrix.arch }}
+          path: basic.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -2,7 +2,7 @@
 # Fetches the program of an earlier run, if lab/from.txt names one, and the Cargo state if a library is missing.
 set -uo pipefail
 arch=$1 app=no
-read -r run < lab/from.txt || true
+run=$(awk -v arch="$arch" '$1 == arch { print $2 }' lab/from.txt)
 fetch() { gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$1-$arch" -D old && tar xf "old/$1.tar" && rm -rf old; }
 if [[ -n "${run:-}" ]]; then
   fetch app && app=yes
