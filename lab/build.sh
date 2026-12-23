@@ -34,7 +34,11 @@ for line in "${variants[@]}"; do
   if [[ ! -f "$place/loom_gpui.dll" ]]; then
     git -C gpui fetch -q --depth 1 "$(source_of "$sha")" "$sha"
     git -C gpui checkout -q -f FETCH_HEAD
-    (cd Loom/Devkit/gpui && time cargo rustc --release --lib --crate-type cdylib --features capture)
+    if ! (cd Loom/Devkit/gpui && time cargo rustc --release --lib --crate-type cdylib --features capture); then
+      echo "FAILED to build $name"
+      [[ $name == verify ]] && continue  # The pairs don't need it.
+      exit 1
+    fi
     mkdir -p "$place"
     cp target/release/loom_gpui.dll target/release/loom_gpui.pdb "$place/"
   fi
