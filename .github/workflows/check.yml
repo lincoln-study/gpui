@@ -44,7 +44,12 @@ jobs:
           node script/release-notes check && echo "release note ok"
           if test -n "${bad:-}"; then exit 1; fi; echo "our files are formatted"
       - name: Lint
+        id: lint
         if: ${{ !cancelled() }}
+        working-directory: gpui
+        run: cargo clippy --locked $PACKAGES --all-targets --all-features -- --deny warnings
+      - name: Lint without the rule about clones
+        if: ${{ !cancelled() && steps.lint.outcome == 'failure' }}
         working-directory: gpui
         run: cargo clippy --locked $PACKAGES --all-targets --all-features -- --deny warnings --allow clippy::redundant_clone
       - name: Test
