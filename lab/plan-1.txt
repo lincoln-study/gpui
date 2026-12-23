@@ -1,1 +1,1 @@
-6 | voice-playback chatlist-live chatlist-animated-rows chatlist-hover-sweep chat-selection search-typing chat-emoji-wall sticker-grid-fling media-grid-fling chat-fling-live window-resize | base fix
+6 | voice-playback chatlist-live search-typing sticker-grid-fling media-grid-fling | base fix

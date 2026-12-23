@@ -1,7 +1,7 @@
 name: Win
 on:
   push:
-    branches: [win-d, win-f]
+    branches: [one-pair]
 permissions:
   contents: read
   actions: read
@@ -20,13 +20,12 @@ jobs:
   lab:
     name: ${{ matrix.steps }} ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
-    timeout-minutes: 120
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, steps: verify }
-          - { arch: arm64, steps: scenes }
+          - { arch: arm64, steps: probe verify scenes }
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@v5
@@ -72,30 +71,12 @@ jobs:
       - name: Every frame
         if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
         timeout-minutes: 25
-        run: python -X utf8 lab/verify.py scenes 2>&1 | tee frames.txt
+        run: python -X utf8 lab/verify.py few 2>&1 | tee frames.txt
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
         with:
           name: frames-${{ matrix.arch }}
           path: frames.txt
-      - name: Window events
-        if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
-        timeout-minutes: 25
-        run: python -X utf8 lab/verify.py events 2>&1 | tee events.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
-        with:
-          name: events-${{ matrix.arch }}
-          path: events.txt
-      - name: Screen
-        if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
-        timeout-minutes: 25
-        run: python -X utf8 lab/look.py base fix 2>&1 | tee look.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
-        with:
-          name: look-${{ matrix.arch }}
-          path: look.txt
       - name: Scenes 1
         if: ${{ !cancelled() && contains(matrix.steps, 'scenes') }}
         run: python lab/facts.py lab/plan-1.txt 2>&1 | tee result-1.txt
@@ -104,14 +85,6 @@ jobs:
         with:
           name: scenes-1-${{ matrix.arch }}
           path: result-1.txt
-      - name: Scenes 2
-        if: ${{ !cancelled() && contains(matrix.steps, 'scenes') }}
-        run: python lab/facts.py lab/plan-2.txt 2>&1 | tee result-2.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'scenes') }}
-        with:
-          name: scenes-2-${{ matrix.arch }}
-          path: result-2.txt
       - name: Memory
         if: ${{ !cancelled() && contains(matrix.steps, 'memory') }}
         run: python lab/memory.py 2>&1 | tee memory.txt

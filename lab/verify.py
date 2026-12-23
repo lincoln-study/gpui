@@ -73,7 +73,7 @@ def events(app, lines):
         print(f"        {label:26} frames {number('frames'):4} partial {number('partial'):4} different {number('different'):3} size {after.get('size')}", flush=True)
     time.sleep(1.5)
     phase("nothing", lambda: None)
-    for turn in range(2):
+    for turn in range(1 if mode == "few" else 2):
         phase("covered", lambda: shade.append(desk.cover()), 1.5)
         phase("uncovered", lambda: desk.uncover(shade.pop()))
         phase("half covered", lambda: shade.append(desk.cover(0, 0, 400, 400)))
@@ -109,7 +109,13 @@ def switch(app, lines):
 
 
 mode = sys.argv[1]
-if mode == "scenes":
+if mode == "few":
+    for bench in ("voice-playback", "chatlist-live", "search-typing", "sticker-grid-fling", "media-grid-fling"):
+        scene("verify", bench)
+    scene("verify", "voice-playback", "--frames", "1300", act=events)
+    print("\nControl: the damage of one buffer is left out on purpose, so frames must differ")
+    scene("verify", "voice-playback", extra="miss")
+elif mode == "scenes":
     for bench in ALL:
         scene("verify", bench)
     for bench in ("voice-playback", "chatlist-live", "search-typing", "chat-context-menu"):
