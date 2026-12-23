@@ -1,7 +1,7 @@
 name: Win
 on:
   push:
-    branches: [win-b, win-d]
+    branches: [win-e]
 permissions:
   contents: read
   actions: read
@@ -13,7 +13,7 @@ env:
   CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
   GH_TOKEN: ${{ github.token }}
-  STEPS: probe scenes desktop
+  STEPS: scenes
 defaults:
   run:
     shell: bash
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64]
+        arch: [x64]
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@v5

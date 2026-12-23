@@ -1,1 +1,1 @@
-2 | voice-playback chat-fling-live chatlist-live search-typing chat-stream-burst media-grid-fling everything-window sticker-grid-fling | base lab soft both tables
+6 | voice-playback chatlist-live chatlist-animated-rows chatlist-hover-sweep chat-selection search-typing chat-emoji-wall sticker-grid-fling media-grid-fling chat-fling-live window-resize | base fix
