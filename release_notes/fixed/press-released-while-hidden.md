@@ -1,0 +1,1 @@
+gpui: An element that is hidden or loses its listeners while it is pressed no longer stays pressed after the button is released. It kept its `.active()` style, and could start a drag or fire a click without being pressed again.

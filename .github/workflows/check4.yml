@@ -1,0 +1,80 @@
+name: Check
+on:
+  push:
+    branches: [check-s]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUST_BACKTRACE: '1'
+  BASE: 0e53bbed407a60c5da1db54f883a369b9fc2c55a
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lint
+            os: ubuntu-24.04
+            run: |
+              git fetch -q --depth 1 https://github.com/TelegramMessenger/gpui.git "$BASE"
+              git diff --name-only FETCH_HEAD -- crates release_notes | tee /tmp/ours.txt
+              cargo fmt --all -- --check > /tmp/fmt.txt || true
+              for file in $(cat /tmp/ours.txt); do if grep -q "$file:" /tmp/fmt.txt; then grep -A30 "$file:" /tmp/fmt.txt; bad=1; fi; done
+              if test -n "${bad:-}"; then exit 1; fi; echo "our files are formatted"
+              ./script/check-todos
+              node script/release-notes check
+              cargo clippy --locked --workspace --release --all-targets --all-features -- --deny warnings
+          - name: tests
+            os: ubuntu-24.04
+            run: |
+              cargo check --locked -p gpui_platform_linux --no-default-features
+              cargo test --locked -p gpui_renderer_wgpu -p gpui_platform -p gpui_platform_linux --no-fail-fast
+          - name: x11
+            os: ubuntu-24.04
+            packages: libegl1 libgl1-mesa-dri xvfb xauth openbox xdotool xclip x11-xkb-utils x11-utils
+            run: bash .github/scripts/linux-window-tests.sh x11
+          - name: wayland
+            os: ubuntu-24.04
+            packages: libegl1 libgl1-mesa-dri sway wtype wl-clipboard
+            run: bash .github/scripts/linux-window-tests.sh wayland
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - if: ${{ matrix.packages }}
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -r -a packages <<< "$PACKAGES"
+          sudo timeout 900 apt-get install -y --no-install-recommends "${packages[@]}"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - if: matrix.name == 'lint'
+        uses: taiki-e/install-action@v2
+        with: { tool: typos-cli@1.40.0 }
+      - if: matrix.name == 'lint'
+        run: typos --config ./.config/typos.toml crates/gpui_renderer_wgpu crates/gpui_platform_linux release_notes
+      - name: Run
+        env:
+          SCRIPT: ${{ matrix.run }}
+        run: |
+          set +e
+          printf "%s" "$SCRIPT" > /tmp/run.sh; bash -eo pipefail /tmp/run.sh 2>&1 | tee /tmp/all.txt
+          status=${PIPESTATUS[0]}
+          echo "=== $status"
+          grep -E "^=== |drivers_are_skipped|gpu_shows|^test .*FAILED|^test result: FAILED|^    [a-z_:]+$|signal:" /tmp/all.txt
+          exit "$status"
