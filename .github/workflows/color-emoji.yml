@@ -1,0 +1,39 @@
+name: Color emoji
+on:
+  push:
+    branches: [check-colr-v1-emoji]
+permissions:
+  contents: read
+concurrency:
+  group: color-emoji
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: '0'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+      - name: Leave only the change itself in the tree
+        run: |
+          cp -r lab "$RUNNER_TEMP/lab"
+          git checkout -q HEAD~1
+          git log -2 --format='%h %s'
+      - name: Packages
+        run: |
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends build-essential libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config dbus fonts-dejavu-core python3-venv xvfb
+      - name: Check
+        run: bash "$RUNNER_TEMP/lab/check.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: /tmp/results
+          retention-days: 5
