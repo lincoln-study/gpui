@@ -1,7 +1,7 @@
 name: Windows check
 on:
   push:
-    branches: [win-c]
+    branches: [one-check]
 permissions:
   contents: read
 concurrency:
@@ -18,7 +18,7 @@ defaults:
 jobs:
   check:
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@v5
