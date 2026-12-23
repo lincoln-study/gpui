@@ -668,6 +668,9 @@ impl D3D11Renderer {
             .as_ref()
             .context("offscreen renderers have no swap chain to present")?;
         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+        if result.0 != 0 {
+            eprintln!("PRESENT {:#x}", result.0);
+        }
         result.ok().context("Presenting swap chain failed")?;
         // Other success codes, such as `DXGI_STATUS_OCCLUDED`, may mean nobody sees the frame.
         Ok(result == S_OK)
@@ -754,7 +757,12 @@ impl D3D11Renderer {
             .take()
             .map(|(_, painted)| painted)
             .unwrap_or_default();
-        self.render(scene, clear_color(background_appearance))?;
+        let background = if crate::verify::has("transparent") {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            background_appearance
+        };
+        self.render(scene, clear_color(background))?;
         // The frame shows the tiles as they are now. Without a GPU, `render` already took these.
         self.atlas.take_changes();
         if self.present()? && painted.record(scene) {
@@ -796,7 +804,31 @@ impl D3D11Renderer {
             .map(DirectXRendererDevices::buffer_count);
         match (self.target, software_buffer_count) {
             (RenderTargetKind::Window { .. }, Some(buffer_count)) => {
-                self.render_changes(scene, clear_color, buffer_count)
+                let counted = buffer_count - usize::from(crate::verify::has("miss"));
+                self.render_changes(scene, clear_color, counted)?;
+                let partial = self.read_render_target(WindowBackgroundAppearance::Opaque)?;
+                // A whole frame as it is with a GPU: solid quads are drawn, not cleared.
+                let devices = self.devices.as_mut().context("devices missing")?;
+                let clears = std::mem::replace(&mut devices.clear_depth_rects, false);
+                let drawn = self.render_region(scene, clear_color, None);
+                if let Some(devices) = self.devices.as_mut() {
+                    devices.clear_depth_rects = clears;
+                }
+                drawn?;
+                let full = self.read_render_target(WindowBackgroundAppearance::Opaque)?;
+                if !crate::verify::compare(&partial, &full, buffer_count) {
+                    self.render_region(scene, clear_color, None)?;
+                    let cleared = self.read_render_target(WindowBackgroundAppearance::Opaque)?;
+                    eprintln!(
+                        "CAUSE {}",
+                        if cleared.as_bytes() == partial.as_bytes() {
+                            "clears"
+                        } else {
+                            "damage"
+                        }
+                    );
+                }
+                Ok(())
             }
             (RenderTargetKind::Window { .. }, None) => self.render_region(scene, clear_color, None),
             #[cfg(any(test, feature = "headless-renderer"))]
@@ -821,6 +853,12 @@ impl D3D11Renderer {
             },
             buffer_count,
         );
+        let target = i64::from(self.width) * i64::from(self.height);
+        let area = damage.sparse_regions().map_or(damage.bounds.area(), |regions| {
+            regions.iter().map(|region| region.area()).sum()
+        });
+        let share = (area * 1000 / target).max(i64::from(!damage.bounds.is_empty()));
+        crate::verify::REDRAWN.store(share, Ordering::Relaxed);
         if damage.bounds.is_empty() {
             return Ok(());
         }
