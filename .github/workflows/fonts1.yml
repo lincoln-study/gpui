@@ -1,0 +1,44 @@
+name: Fonts
+on:
+  push:
+    branches: [font-walk]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+jobs:
+  who:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 500 apt-get install -y --no-install-recommends libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+      - run: cargo test --release -p gpui_renderer_wgpu --lib -- --ignored --nocapture --test-threads=1 print_who | grep -E "^WHO|error|panicked|test result"
+      - run: fc-list --format '%{file}\n' | sort -u | xargs ls -l | awk '{print $5, $9}'
+  cost:
+    name: cost ${{ matrix.display }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        display: [x11, wayland]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/download-artifact@v4
+        with: { name: app-arm, run-id: 51186179014, github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: libs-arm64, path: libs, run-id: 51199475816, github-token: '${{ github.token }}' }
+      - env: { HEAD_LIB: all }
+        run: bash lab/setup.sh
+      - run: bash "lab/${{ matrix.display }}.sh" python3 -I lab/fontsets.py 5 chat-fling-live search-typing
