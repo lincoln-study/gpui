@@ -1,2 +1,1 @@
-arm64 51204360843
-x64 51196541703
+# arch run: takes the program that this run built instead of building it

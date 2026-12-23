@@ -17,84 +17,54 @@ defaults:
   run:
     shell: bash
 jobs:
-  lab:
-    name: ${{ matrix.steps }} ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: arm64, steps: probe verify scenes }
+  pair:
+    runs-on: windows-11-arm
+    timeout-minutes: 85
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Probe
-        if: contains(matrix.steps, 'probe')
+      - name: Adapters
         run: python -X utf8 lab/probe.py 2>&1 | tee probe.txt
-      - uses: actions/upload-artifact@v4
-        if: contains(matrix.steps, 'probe')
-        with:
-          name: probe-${{ matrix.arch }}
-          path: probe.txt
       - name: Look for an earlier build
         id: old
-        run: bash lab/old.sh ${{ matrix.arch }}
+        run: bash lab/old.sh arm64
       - uses: compnerd/gha-setup-swift@main
         if: steps.old.outputs.app != 'yes'
         with:
           swift-version: swift-6.2.3-release
           swift-build: 6.2.3-RELEASE
-          build_arch: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
+          build_arch: arm64
       - name: Build
         if: steps.old.outputs.missing != '0'
-        run: bash lab/build.sh ${{ matrix.arch }}
-      - name: Machine
-        if: contains(matrix.steps, 'machine')
-        run: python lab/machine.py
-      - name: Every frame
-        if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
-        timeout-minutes: 25
+        timeout-minutes: 40
+        run: bash lab/build.sh arm64
+      - uses: actions/upload-artifact@v4
+        if: steps.old.outputs.missing != '0'
+        with:
+          name: app-arm64
+          path: app.tar
+          compression-level: 4
+          retention-days: 7
+      - name: Pictures
+        id: pictures
+        timeout-minutes: 20
         run: python -X utf8 lab/verify.py few 2>&1 | tee frames.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'verify') }}
-        with:
-          name: frames-${{ matrix.arch }}
-          path: frames.txt
-      - name: Scenes 1
-        if: ${{ !cancelled() && contains(matrix.steps, 'scenes') }}
-        run: python lab/facts.py lab/plan-1.txt 2>&1 | tee result-1.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'scenes') }}
-        with:
-          name: scenes-1-${{ matrix.arch }}
-          path: result-1.txt
-      - name: Memory
-        if: ${{ !cancelled() && contains(matrix.steps, 'memory') }}
-        run: python lab/memory.py 2>&1 | tee memory.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'memory') }}
-        with:
-          name: memory-${{ matrix.arch }}
-          path: memory.txt
-      - name: Profile
-        if: ${{ !cancelled() && contains(matrix.steps, 'profile') }}
-        timeout-minutes: 35
-        run: python lab/profile.py
-      - name: Basic display driver
-        if: ${{ !cancelled() && contains(matrix.steps, 'desktop') }}
-        timeout-minutes: 10
-        run: bash lab/basic.sh 2>&1 | tee basic.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && contains(matrix.steps, 'desktop') }}
-        with:
-          name: basic-${{ matrix.arch }}
-          path: basic.txt
+      - name: Pairs
+        if: ${{ !cancelled() && steps.pictures.outcome != 'skipped' }}
+        timeout-minutes: 40
+        run: |
+          python -X utf8 lab/facts.py lab/plan-1.txt 2>&1 | tee pairs.txt
+          python -X utf8 lab/table.py result/plan-1.json 2>&1 | tee tables.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: facts-${{ matrix.steps }}-${{ matrix.arch }}
-          path: result
+          name: pair-arm64
+          path: |
+            probe.txt
+            frames.txt
+            pairs.txt
+            tables.txt
+            result
           retention-days: 14

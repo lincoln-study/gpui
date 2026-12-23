@@ -49,7 +49,10 @@ def scene(name, bench, *more, extra="", act=None):
           f" worst {numbers.get('worst', '-'):>3} redrawn {numbers.get('share', '-'):>5} % size {numbers.get('size', '-')} buffers {numbers.get('buffers', '-')} {presents or ''}", flush=True)
     for line in [line for line in lines if line.startswith("DIFFERENT")][:4]:
         print("       ", line)
-    other = [line for line in lines if not line.startswith(("VERIFY", "DIFFERENT", "PRESENT"))]
+    causes = [line for line in lines if line.startswith("CAUSE")]
+    if causes:
+        print("        ", {cause: causes.count(cause) for cause in sorted(set(causes))})
+    other = [line for line in lines if not line.startswith(("VERIFY", "DIFFERENT", "PRESENT", "CAUSE"))]
     if other or not numbers:
         print("        output:", other[-6:])
     if extra != "miss":
@@ -112,12 +115,13 @@ def switch(app, lines):
 
 mode = sys.argv[1]
 if mode == "few":
-    for bench in ("voice-playback", "chatlist-live", "search-typing", "sticker-grid-fling", "media-grid-fling"):
-        scene("verify", bench)
-    scene("verify", "voice-playback", extra="transparent")
+    short = ("--frames", "60")  # 600 more frames follow the measured ones.
+    for bench in ("voice-playback", "chatlist-live", "search-typing", "sticker-grid-fling", "media-grid-fling", "chat-fling-live", "window-resize"):
+        scene("verify", bench, *short)
+    scene("verify", "voice-playback", *short, extra="transparent")
     scene("verify", "voice-playback", "--frames", "100000", act=events)
     print("\nControl: the damage of one buffer is left out on purpose, so frames must differ")
-    scene("verify", "voice-playback", extra="miss")
+    scene("verify", "voice-playback", *short, extra="miss")
 elif mode == "scenes":
     for bench in ALL:
         scene("verify", bench)
