@@ -46,7 +46,7 @@ def scene(name, bench, *more, extra="", act=None):
         if line.startswith("PRESENT"):
             presents[line] = presents.get(line, 0) + 1
     print(f"{bench:24}{extra:13}exit {app.returncode} frames {numbers.get('frames', '-'):>5} partial {numbers.get('partial', '-'):>5} unchanged {numbers.get('unchanged', '-'):>4} DIFFERENT {numbers.get('different', '-'):>4}"
-          f" worst {numbers.get('worst', '-'):>3} redrawn {numbers.get('share', '-'):>5} % size {numbers.get('size', '-')} {presents or ''}", flush=True)
+          f" worst {numbers.get('worst', '-'):>3} redrawn {numbers.get('share', '-'):>5} % size {numbers.get('size', '-')} buffers {numbers.get('buffers', '-')} {presents or ''}", flush=True)
     for line in [line for line in lines if line.startswith("DIFFERENT")][:4]:
         print("       ", line)
     other = [line for line in lines if not line.startswith(("VERIFY", "DIFFERENT", "PRESENT"))]
