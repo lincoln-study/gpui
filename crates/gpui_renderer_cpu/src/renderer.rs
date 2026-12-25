@@ -469,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_pictures_match_the_first_frame_and_skip_crops() -> Result<()> {
+    fn cached_pictures_match_the_first_frame() -> Result<()> {
         let mut renderer = CpuRenderer::default();
         let tile = renderer
             .sprite_atlas()
@@ -504,7 +504,7 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(atlas.texture_bytes(tile.texture_id), bytes, "cropping");
         assert_eq!(draw(other, 1.), second);
-        assert_eq!(atlas.texture_bytes(tile.texture_id), bytes);
+        assert_eq!(atlas.texture_bytes(tile.texture_id), bytes + 43 * 43 * 4);
         Ok(())
     }
 
@@ -537,7 +537,14 @@ mod tests {
         let tiles = upload(&renderer)?;
         let mut sprites = Vec::new();
         for index in 0..18 {
-            let tile = tiles[index % tiles.len()];
+            let mut tile = tiles[index % tiles.len()];
+            if index % 4 == 3 {
+                // A crop that starts and ends between texels.
+                tile.bounds.origin += point(DevicePixels(3), DevicePixels(5));
+                tile.bounds.size.width -= DevicePixels(9);
+                tile.bounds.size.height -= DevicePixels(7);
+                tile.padding = random(1 << 16) << 16 | random(1 << 16);
+            }
             let sides = [tile.bounds.size.width, tile.bounds.size.height];
             // From two fifths of the size to a bit more than all of it.
             let [width, height] =

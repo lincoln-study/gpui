@@ -1,5 +1,5 @@
 use crate::DamageRegion;
-use gpui::{Corners, PolychromeSprite};
+use gpui::{Bounds, Corners, PolychromeSprite};
 
 use crate::{
     Canvas,
@@ -115,6 +115,19 @@ enum Placement {
     },
 }
 
+/// Where the whole tile of a sprite would be drawn, which may only show a part of it.
+pub(crate) fn whole_tile(sprite: &PolychromeSprite, tile: &Tile<'_, u32>) -> Bounds<f32> {
+    let [left, top, right, bottom] =
+        (sprite.tile.padding.to_le_bytes()).map(|inset| f32::from(inset) / 128.0);
+    let mut origin = sprite.bounds.origin.map(|position| position.as_f32());
+    let mut size = sprite.bounds.size.map(|length| length.as_f32());
+    size.width *= tile.width as f32 / (tile.width as f32 - left - right);
+    size.height *= tile.height as f32 / (tile.height as f32 - top - bottom);
+    origin.x -= left * size.width / tile.width as f32;
+    origin.y -= top * size.height / tile.height as f32;
+    Bounds { origin, size }
+}
+
 impl<'a> ImagePaint<'a> {
     fn new(
         sprite: &PolychromeSprite,
@@ -124,15 +137,7 @@ impl<'a> ImagePaint<'a> {
         is_opaque: bool,
         area: DamageRegion,
     ) -> Self {
-        let [left, top, right, bottom] =
-            (sprite.tile.padding.to_le_bytes()).map(|inset| f32::from(inset) / 128.0);
-        let mut origin = sprite.bounds.origin.map(|position| position.as_f32());
-        let mut size = sprite.bounds.size.map(|length| length.as_f32());
-        // Where the whole tile would be drawn.
-        size.width *= tile.width as f32 / (tile.width as f32 - left - right);
-        size.height *= tile.height as f32 / (tile.height as f32 - top - bottom);
-        origin.x -= left * size.width / tile.width as f32;
-        origin.y -= top * size.height / tile.height as f32;
+        let Bounds { origin, size } = whole_tile(sprite, &tile);
         let x_aligned = origin.x.fract() == 0.0 && size.width == tile.width as f32;
         let y_aligned = origin.y.fract() == 0.0 && size.height == tile.height as f32;
         let placement = if let Some(thumbnail) = &thumbnail {
@@ -645,6 +650,52 @@ mod tests {
     fn next_u32(seed: &mut u64) -> u32 {
         *seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
         (*seed >> 32) as u32
+    }
+
+    #[test]
+    fn a_part_of_a_tile_tells_where_all_of_it_is() {
+        let tile = Tile {
+            texels: &[0; 50],
+            stride: 10,
+            width: 10,
+            height: 5,
+            is_padded: false,
+        };
+        let bounds = Bounds {
+            origin: point(ScaledPixels(-7.0), ScaledPixels(20.5)),
+            size: size(ScaledPixels(32.0), ScaledPixels(2.0)),
+        };
+        let sprite = PolychromeSprite {
+            order: 0,
+            #[cfg(gpui_corner_curve)]
+            corner_curve: Default::default(),
+            pad: 0,
+            tile: gpui::AtlasTile {
+                texture_id: gpui::AtlasTextureId {
+                    index: 0,
+                    kind: gpui::AtlasTextureKind::Polychrome,
+                },
+                tile_id: gpui::TileId(0),
+                // Half a texel at the left, one and a half at the right, a quarter at the top and
+                // three quarters at the bottom are not shown.
+                padding: u32::from_le_bytes([64, 32, 192, 96]),
+                bounds: Bounds {
+                    origin: Default::default(),
+                    size: size(DevicePixels(10), DevicePixels(5)),
+                },
+            },
+            grayscale: false.into(),
+            opacity: 1.0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Default::default(),
+        };
+        // A texel is 4 pixels wide and half a pixel high.
+        let whole = Bounds {
+            origin: point(-7.0 - 2.0, 20.5 - 0.125),
+            size: size(40.0, 2.5),
+        };
+        assert_eq!(whole_tile(&sprite, &tile), whole);
     }
 
     #[test]

@@ -7,11 +7,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use gpui::{DevicePixels, Point, PolychromeSprite};
+use gpui::{AtlasTile, Bounds, DevicePixels, Point, PolychromeSprite};
+use smallvec::SmallVec;
 
 use super::{Tiles, index_of};
 use crate::{
     DamageRegion,
+    image::whole_tile,
     sample::{Position, Scaler, Tile},
 };
 
@@ -23,6 +25,10 @@ const WINDOWS: usize = 2;
 /// animated more often than the pictures move.
 const PATIENCE: u64 = 8;
 
+/// The same for a picture that has no copy yet. A crop that moves over its picture is another one
+/// in every frame, and none of them comes back.
+const PATIENCE_WITHOUT_COPY: u64 = 2;
+
 #[derive(Default)]
 pub(super) struct Thumbnails {
     frame: u64,
@@ -33,18 +39,30 @@ pub(super) struct Thumbnails {
 
 #[derive(Default)]
 struct Copies {
-    /// The sizes that each tile was drawn at lately, by the index of the tile.
-    of_tiles: HashMap<usize, Vec<Entry>>,
+    /// How each tile was drawn lately, by the index of the tile and the first texel of the part
+    /// that was drawn. A sheet of icons has a lot of parts.
+    of_tiles: HashMap<usize, HashMap<Point<DevicePixels>, SmallVec<[Entry; 1]>>>,
     /// How many pixels the copies have once all rows are scaled.
     pixels: usize,
 }
 
+/// What a copy shows.
+#[derive(Clone, Copy, PartialEq)]
+struct View {
+    /// All or a part of the tile.
+    part: AtlasTile,
+    /// Where the whole tile would be, seen from the first pixel. The position of a part that
+    /// starts between two texels is rounded in the window, so it can differ by a tiny bit once
+    /// the picture has moved.
+    whole_tile: Bounds<f32>,
+}
+
 struct Entry {
-    size: [usize; 2],
+    view: View,
     /// The part of the width that a frame draws. The rest can be hidden behind the edge of a list.
     columns: Range<usize>,
     last_frame: u64,
-    /// Kept from the second use on. A picture of a video or a zoom needs no copy.
+    /// Kept from the second use on. A picture of a video, a zoom or a moving crop needs no copy.
     rows: Option<Rows>,
 }
 
@@ -65,23 +83,31 @@ impl Thumbnails {
         self.room = window * WINDOWS;
         let copies = self.copies.get_mut();
         let Copies { of_tiles, pixels } = copies.unwrap_or_else(PoisonError::into_inner);
-        of_tiles.retain(|_, entries| {
-            entries.retain(|entry| {
-                let is_kept = self.frame - entry.last_frame <= PATIENCE;
-                if !is_kept {
-                    *pixels -= entry.pixels();
-                }
-                is_kept
+        of_tiles.retain(|_, parts| {
+            parts.retain(|_, entries| {
+                entries.retain(|entry| {
+                    let patience = match entry.rows {
+                        Some(_) => PATIENCE,
+                        None => PATIENCE_WITHOUT_COPY,
+                    };
+                    let is_kept = self.frame - entry.last_frame <= patience;
+                    if !is_kept {
+                        *pixels -= entry.pixels();
+                    }
+                    is_kept
+                });
+                !entries.is_empty()
             });
-            !entries.is_empty()
+            !parts.is_empty()
         });
     }
 
     pub(super) fn remove(&mut self, origin: Point<DevicePixels>) {
         let copies = self.copies.get_mut();
         let copies = copies.unwrap_or_else(PoisonError::into_inner);
-        if let Some(entries) = copies.of_tiles.remove(&index_of(origin)) {
-            copies.pixels -= entries.iter().map(Entry::pixels).sum::<usize>();
+        if let Some(parts) = copies.of_tiles.remove(&index_of(origin)) {
+            let entries = parts.values().flatten();
+            copies.pixels -= entries.map(Entry::pixels).sum::<usize>();
         }
     }
 
@@ -103,7 +129,7 @@ pub(crate) struct Thumbnail<'a> {
     pub(crate) top: i32,
     rows: Rows,
     tile: Tile<'a, u32>,
-    size: [f32; 2],
+    whole_tile: Bounds<f32>,
     columns: Range<i32>,
     /// Made for the first row that isn't there yet.
     scaler: Option<Scaler<u32>>,
@@ -113,19 +139,24 @@ impl Thumbnail<'_> {
     #[inline]
     pub(crate) fn row(&mut self, y: usize) -> &[u32] {
         let Self {
+            rows,
             tile,
-            size: [width, height],
+            whole_tile: Bounds { origin, size },
             columns,
             scaler,
             ..
         } = self;
-        self.rows[y].get_or_init(|| {
+        // Asked first, because the corners of a picture ask for every four pixels.
+        if let Some(row) = rows[y].get() {
+            return row;
+        }
+        rows[y].get_or_init(|| {
             let scaler = scaler.get_or_insert_with(|| {
-                let columns = Position::along(columns.clone(), 0.0, *width, tile.width);
+                let columns = Position::along(columns.clone(), origin.x, size.width, tile.width);
                 Scaler::new(columns, tile.width)
             });
             let mut row = vec![0; columns.len()];
-            let y = Position::new((y as f32 + 0.5) / *height, tile.height);
+            let y = Position::new((y as f32 + 0.5 - origin.y) / size.height, tile.height);
             scaler.sample_row(tile, y, &mut row);
             row.into()
         })
@@ -146,34 +177,36 @@ impl<'a> Tiles<'a> {
         let origin = sprite.bounds.origin.map(|position| position.as_f32());
         let size = sprite.bounds.size.map(|length| length.as_f32());
         let is_whole = |length: f32| length.fract() == 0.0 && length.abs() <= FAR;
+        let is_scaled = size.width != tile.width as f32 || size.height != tile.height as f32;
         if ![origin.x, origin.y, size.width, size.height]
             .into_iter()
             .all(is_whole)
             || size.width < 1.0
             || size.height < 1.0
-            || (size.width == tile.width as f32 && size.height == tile.height as f32)
-            || sprite.tile.padding != 0
+            || !(is_scaled || sprite.tile.padding != 0)
         {
-            return None;
-        }
-        // The part that a moving crop shows changes all the time.
-        let index = index_of(sprite.tile.bounds.origin);
-        let stored = self.0.polychrome.tiles.get(index)?.as_ref()?;
-        if tile.width != stored.width || tile.height != stored.height {
             return None;
         }
         let [left, top] = [origin.x as i32, origin.y as i32];
         let columns = (area.left - left) as usize..(area.right - left) as usize;
         let extent = [size.width as usize, size.height as usize];
+        let mut whole_tile = whole_tile(sprite, &tile);
+        whole_tile.origin = whole_tile.origin - origin;
+        let view = View {
+            part: sprite.tile,
+            whole_tile,
+        };
 
         let Thumbnails { frame, room, .. } = self.0.thumbnails;
         let mut copies = self.0.thumbnails.lock();
         let Copies { of_tiles, pixels } = &mut *copies;
-        let entries = of_tiles.entry(index).or_default();
-        let place = entries.iter().position(|entry| entry.size == extent);
+        let first_texel = sprite.tile.bounds.origin;
+        let parts = of_tiles.entry(index_of(first_texel)).or_default();
+        let entries = parts.entry(first_texel).or_default();
+        let place = entries.iter().position(|entry| entry.view == view);
         let place = place.unwrap_or_else(|| {
             entries.push(Entry {
-                size: extent,
+                view,
                 columns: columns.clone(),
                 last_frame: frame,
                 rows: None,
@@ -207,7 +240,7 @@ impl<'a> Tiles<'a> {
             top,
             rows: entry.rows.clone()?,
             tile,
-            size: [size.width, size.height],
+            whole_tile: view.whole_tile,
             columns,
             scaler: None,
         })
@@ -247,26 +280,19 @@ mod tests {
     fn scaled_pixels(atlas: &CpuAtlas) -> usize {
         let state = atlas.state.borrow();
         let copies = state.backend.thumbnails.lock();
-        let entries = copies.of_tiles.values().flatten();
+        let entries = copies.of_tiles.values().flat_map(HashMap::values).flatten();
         let pixels: usize = entries.clone().map(Entry::pixels).sum();
         assert_eq!(copies.pixels, pixels);
         let rows = entries.filter_map(|entry| entry.rows.as_deref()).flatten();
         rows.filter_map(OnceLock::get).map(|row| row.len()).sum()
     }
 
-    /// Asks for a picture in some columns of the window and returns how many columns its copy has.
-    fn ask(
-        tiles: Tiles<'_>,
-        tile: AtlasTile,
-        [left, top, width, height]: [f32; 4],
-        columns: Range<i32>,
-        rows: usize,
-    ) -> Option<usize> {
+    fn sprite(tile: AtlasTile, [left, top, width, height]: [f32; 4]) -> PolychromeSprite {
         let bounds = Bounds {
             origin: point(left.into(), top.into()),
             size: size(width.into(), height.into()),
         };
-        let sprite = PolychromeSprite {
+        PolychromeSprite {
             order: 0,
             #[cfg(gpui_corner_curve)]
             corner_curve: Default::default(),
@@ -277,7 +303,17 @@ mod tests {
             bounds,
             content_mask: gpui::ContentMask { bounds },
             corner_radii: Default::default(),
-        };
+        }
+    }
+
+    /// Asks for a picture in some columns of the window and returns how many columns its copy has.
+    fn ask(
+        tiles: Tiles<'_>,
+        tile: AtlasTile,
+        bounds: [f32; 4],
+        columns: Range<i32>,
+        rows: usize,
+    ) -> Option<usize> {
         let area = DamageRegion {
             left: columns.start,
             top: 0,
@@ -285,8 +321,8 @@ mod tests {
             bottom: rows as i32,
         };
         let (texels, _) = tiles.polychrome(&tile)?;
-        let mut copy = tiles.thumbnail(&sprite, texels, area)?;
-        assert!(copy.left <= columns.start && copy.top == top as i32);
+        let mut copy = tiles.thumbnail(&sprite(tile, bounds), texels, area)?;
+        assert!(copy.left <= columns.start && copy.top == bounds[1] as i32);
         let widths = (0..rows).map(|y| copy.row(y).len()).collect::<Vec<_>>();
         assert_eq!(widths, vec![widths[0]; rows]);
         Some(widths[0])
@@ -333,8 +369,20 @@ mod tests {
             assert_eq!(copies() == 0, frame > PATIENCE, "frame {frame}");
         }
 
+        // A picture can be left out by a frame before it has a copy, but not for long.
+        for pause in 0..=PATIENCE_WITHOUT_COPY {
+            let once = [(2, 300 + pause as i32)];
+            assert_eq!(show(&once, 60), [false]);
+            for _ in 0..pause {
+                show(&[], 60);
+            }
+            let is_known = pause < PATIENCE_WITHOUT_COPY;
+            assert_eq!(show(&once, 60), [is_known], "{pause} frames");
+        }
+
         show(&shown, 60);
         assert_eq!(show(&shown, 60), [true; 3]);
+        atlas.remove(&key(2));
         atlas.remove(&key(0));
         assert_eq!(copies(), 100 * 60);
         let next = atlas.get_or_insert_with(key(3), &mut || {
@@ -343,7 +391,7 @@ mod tests {
         })?;
         assert_eq!(next, Some(photos[0]), "the place is used again");
         assert_eq!(show(&shown, 60), [false, false, true]);
-        for id in 1..4 {
+        for id in [1, 3] {
             atlas.remove(&key(id));
         }
         assert_eq!(atlas.texture_bytes(texture), 0);
@@ -437,8 +485,9 @@ mod tests {
             });
             scaled_pixels(&atlas);
             let state = atlas.state.borrow();
-            let entries = &state.backend.thumbnails.lock().of_tiles;
-            assert_eq!(entries.values().flatten().count(), 1);
+            let parts = &state.backend.thumbnails.lock().of_tiles;
+            let entries = parts.values().flat_map(HashMap::values).flatten();
+            assert_eq!(entries.count(), 1);
             copies
         };
         assert_eq!(show(0), [None; 10]);
@@ -469,7 +518,55 @@ mod tests {
     }
 
     #[test]
-    fn only_a_whole_picture_at_another_size_has_a_copy() -> Result<()> {
+    fn a_copy_has_the_positions_that_are_rounded_in_the_window() -> Result<()> {
+        let atlas = CpuAtlas::default();
+        let extent = size(DevicePixels(SOURCE as i32), DevicePixels(SOURCE as i32));
+        let texels = (0..(SOURCE * SOURCE) as u32).map(|index| index.wrapping_mul(0x9e37_79b9));
+        let pixels = texels.flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let mut build = || Ok(Some((extent, pixels.as_slice().into())));
+        let tile = atlas.get_or_insert_with(key(0), &mut build)?;
+        let mut part = tile.context("the atlas has no tile")?;
+        part.bounds.origin += point(DevicePixels(20), DevicePixels(10));
+        part.bounds.size = size(DevicePixels(170), DevicePixels(151));
+        part.padding = u32::from_le_bytes([51, 87, 130, 201]);
+
+        let (width, height) = (131, 113);
+        let mut copies = 0;
+        for step in 0..160 {
+            // Twice at each place, up to 3283 pixels away.
+            let place = (step / 2 - 30) as f32;
+            let [left, top] = [place * 23.0, place * 67.0];
+            let sprite = sprite(part, [left, top, width as f32, height as f32]);
+            let area = DamageRegion {
+                left: left as i32,
+                top: top as i32,
+                right: left as i32 + width,
+                bottom: top as i32 + height,
+            };
+            atlas.with_tiles(1 << 20, |tiles| {
+                let (tile, _) = tiles.polychrome(&part)?;
+                let mut copy = tiles.thumbnail(&sprite, tile, area)?;
+                let Bounds { origin, size } = whole_tile(&sprite, &tile);
+                let columns = area.left..area.right;
+                let columns = Position::along(columns, origin.x, size.width, tile.width);
+                let mut scaler = Scaler::new(columns, tile.width);
+                let mut expected = vec![0; width as usize];
+                let rows =
+                    Position::along(area.top..area.bottom, origin.y, size.height, tile.height);
+                for (y, position) in rows.enumerate() {
+                    scaler.sample_row(&tile, position, &mut expected);
+                    assert_eq!(copy.row(y), expected, "row {y} at {left}, {top}");
+                }
+                copies += 1;
+                Some(())
+            });
+        }
+        assert!(copies >= 80, "only {copies} copies");
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_picture_that_is_filtered_on_whole_pixels_has_a_copy() -> Result<()> {
         let atlas = CpuAtlas::default();
         let photo = photos(&atlas, 1)?[0];
         let has_copy = |tile, bounds: [f32; 4]| {
@@ -502,12 +599,20 @@ mod tests {
         ] {
             assert!(!has_copy(photo, bounds), "{bounds:?}");
         }
+        // Each part of a tile has its own copy.
+        assert!(has_copy(photo, [0.0, 0.0, 120.0, 90.0]));
         let mut crop = photo;
         crop.bounds.size.width = DevicePixels(150);
-        assert!(!has_copy(crop, [0.0, 0.0, 123.0, 90.0]));
-        let mut padded = photo;
-        padded.padding = 1;
-        assert!(!has_copy(padded, [0.0, 0.0, 124.0, 90.0]));
+        assert!(has_copy(crop, [0.0, 0.0, 120.0, 90.0]));
+        assert!(!has_copy(crop, [0.0, 0.0, 150.0, 200.0]));
+        crop.bounds.origin.x += DevicePixels(1);
+        assert!(has_copy(crop, [0.0, 0.0, 120.0, 90.0]));
+        // This one starts between two texels, so it is filtered even at its own size.
+        crop.padding = 1;
+        assert!(has_copy(crop, [0.0, 0.0, 120.0, 90.0]));
+        assert!(has_copy(crop, [0.0, 0.0, 150.0, 200.0]));
+        atlas.remove(&key(0));
+        assert_eq!(scaled_pixels(&atlas), 0);
         Ok(())
     }
 }
